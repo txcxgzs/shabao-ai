@@ -126,9 +126,11 @@ public final class SafetySkill implements SkillManager.Skill {
         ServerPlayerEntity p = world.getServer().getPlayerManager().getPlayer(player);
         if (p == null) return;
         long now = System.currentTimeMillis();
-        // a) 岩浆检测：周围 3x3x3 内存在岩浆方块 → DANGER + 口头提醒
-        if (hasLavaAround(world, p.getBlockPos())) {
-            warn(p, now, lastLavaWarnAt, EventBus.Type.DANGER, "lava_nearby", "⚠ 附近有岩浆！");
+        // a) 岩浆检测：周围 3x3x3 内存在岩浆方块 → DANGER + 附带相对方位与距离的口头提醒
+        String lavaDetail = findNearestLavaDetail(world, p.getBlockPos());
+        if (lavaDetail != null) {
+            warn(p, now, lastLavaWarnAt, EventBus.Type.DANGER, "lava_nearby:" + lavaDetail,
+                    "⚠ 附近有岩浆（" + lavaDetail + "）！小心脚下");
         }
         // b) 血量骤降：比上次记录低超过 4 点 → PLAYER_HURT + 口头关切
         checkHealthDrop(p, now);
@@ -166,18 +168,31 @@ public final class SafetySkill implements SkillManager.Skill {
         CompanionManager.sendMessage(p, message, cn.shabaoai.companion.ai.EpisodicMemory.Source.LOCAL_SKILL);
     }
 
-    /** 玩家周围 3x3x3（y 上下各 1 格）内是否检测到岩浆方块（含炼药锅岩浆） */
-    private static boolean hasLavaAround(ServerWorld world, BlockPos center) {
+    /** 玩家周围 3x3x3（y 上下各 1 格）内检索最近岩浆方块，返回方位与距离描述 */
+    private static String findNearestLavaDetail(ServerWorld world, BlockPos center) {
+        int bestDistSq = Integer.MAX_VALUE;
+        int bdx = 0, bdy = 0, bdz = 0;
         for (int dx = -SCAN_RADIUS; dx <= SCAN_RADIUS; dx++) {
             for (int dy = -SCAN_RADIUS; dy <= SCAN_RADIUS; dy++) {
                 for (int dz = -SCAN_RADIUS; dz <= SCAN_RADIUS; dz++) {
                     net.minecraft.block.BlockState state = world.getBlockState(center.add(dx, dy, dz));
                     if (state.isOf(Blocks.LAVA) || state.isOf(Blocks.LAVA_CAULDRON)) {
-                        return true;
+                        int dSq = dx * dx + dy * dy + dz * dz;
+                        if (dSq < bestDistSq) {
+                            bestDistSq = dSq;
+                            bdx = dx; bdy = dy; bdz = dz;
+                        }
                     }
                 }
             }
         }
-        return false;
+        if (bestDistSq == Integer.MAX_VALUE) return null;
+        StringBuilder dir = new StringBuilder();
+        if (bdz < 0) dir.append("北"); else if (bdz > 0) dir.append("南");
+        if (bdx < 0) dir.append("西"); else if (bdx > 0) dir.append("东");
+        if (dir.isEmpty()) dir.append("脚下");
+        if (bdy > 0) dir.append("偏上"); else if (bdy < 0) dir.append("偏下");
+        int dist = (int) Math.round(Math.sqrt(bestDistSq));
+        return dir + "约" + Math.max(1, dist) + "格";
     }
 }

@@ -20,9 +20,12 @@ package cn.shabaoai.companion.ai;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.registry.RegistryKey;
 import net.minecraft.registry.entry.RegistryEntry;
+import net.minecraft.registry.tag.BlockTags;
+import net.minecraft.registry.tag.FluidTags;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.math.BlockPos;
@@ -350,6 +353,9 @@ public final class EnvironmentScanner {
         }
         result.add("heightmap", heightmap);
 
+        // 自我中心语义字符地图（北-Z上、西-X左、@中心、含1格岩浆危险膨胀带 x）
+        result.addProperty("egocentric_map", buildEgocentricMap(world, center, Math.min(r, 10)));
+
         // 表层方块类型统计（取前 8 种最多的）
         JsonArray blocks = new JsonArray();
         surfaceCounts.entrySet().stream()
@@ -364,6 +370,70 @@ public final class EnvironmentScanner {
         result.add("surface_blocks", blocks);
 
         return result;
+    }
+
+    /**
+     * 采集半径 r 内的地表拓扑并渲染自我中心语义字符地图。
+     */
+    public static String buildEgocentricMap(ServerWorld world, BlockPos center, int radius) {
+        int r = Math.max(1, Math.min(radius, 12));
+        int size = r * 2 + 1;
+        int[][] surfaceYs = new int[size][size];
+        char[][] rawCells = new char[size][size];
+        int refY = realGroundY(world, center.getX(), center.getZ());
+        if (refY < world.getBottomY()) refY = center.getY() - 1;
+
+        for (int dz = -r; dz <= r; dz++) {
+            int row = dz + r;
+            for (int dx = -r; dx <= r; dx++) {
+                int col = dx + r;
+                int cx = center.getX() + dx;
+                int cz = center.getZ() + dz;
+                if (!world.isChunkLoaded(cx >> 4, cz >> 4)) {
+                    surfaceYs[row][col] = EgocentricGrid.UNLOADED_Y;
+                    rawCells[row][col] = EgocentricGrid.RAW_UNLOADED;
+                    continue;
+                }
+                int motionTop = world.getTopY(Heightmap.Type.MOTION_BLOCKING, cx, cz) - 1;
+                int noLeavesTop = world.getTopY(Heightmap.Type.MOTION_BLOCKING_NO_LEAVES, cx, cz) - 1;
+                int gy = realGroundY(world, cx, cz);
+                surfaceYs[row][col] = gy;
+
+                if (gy < world.getBottomY()) {
+                    rawCells[row][col] = EgocentricGrid.RAW_UNLOADED;
+                    continue;
+                }
+                BlockPos groundPos = new BlockPos(cx, gy, cz);
+                BlockPos abovePos = groundPos.up();
+                BlockState groundState = world.getBlockState(groundPos);
+                BlockState aboveState = world.getBlockState(abovePos);
+                if (isHazardBlock(groundState) || isHazardBlock(aboveState)) {
+                    rawCells[row][col] = EgocentricGrid.RAW_HAZARD;
+                } else if (isWaterBlock(groundState) || isWaterBlock(aboveState)) {
+                    rawCells[row][col] = EgocentricGrid.RAW_WATER;
+                } else if (motionTop - noLeavesTop >= 2
+                        || (noLeavesTop >= world.getBottomY()
+                        && world.getBlockState(new BlockPos(cx, noLeavesTop, cz)).isIn(BlockTags.LOGS))) {
+                    rawCells[row][col] = EgocentricGrid.RAW_TREE;
+                } else {
+                    rawCells[row][col] = EgocentricGrid.RAW_NORMAL;
+                }
+            }
+        }
+        return EgocentricGrid.render(center.getX(), refY, center.getZ(), r, surfaceYs, rawCells);
+    }
+
+    private static boolean isHazardBlock(BlockState s) {
+        return s.getFluidState().isIn(FluidTags.LAVA)
+                || s.isOf(Blocks.LAVA)
+                || s.isOf(Blocks.LAVA_CAULDRON)
+                || s.isOf(Blocks.FIRE)
+                || s.isOf(Blocks.SOUL_FIRE)
+                || s.isOf(Blocks.MAGMA_BLOCK);
+    }
+
+    private static boolean isWaterBlock(BlockState s) {
+        return s.getFluidState().isIn(FluidTags.WATER) || s.isOf(Blocks.WATER);
     }
 
     // ===== 辅助方法 =====

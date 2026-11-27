@@ -28,6 +28,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -82,7 +83,7 @@ public final class LlmClient {
                 + "直接返回纯文本回复，不要返回 JSON，不要 markdown。\n"
                 + "这个入口只负责聊天；如果玩家要求操作世界，用一句话请他直接对已召唤的 AI 伙伴说，或使用 /ai agent <需求>。"));
         messages.add(message("user", playerName + ": " + message));
-        return sendChat(p, messages, 0, null).thenApply(content -> AiIntent.chat(extractContent(content)));
+        return sendChat(p, messages, 0, null, null).thenApply(content -> AiIntent.chat(extractContent(content)));
     }
 
     /**
@@ -92,10 +93,17 @@ public final class LlmClient {
      * @return LLM 本次回复（content + tool_calls）
      */
     public CompletableFuture<ChatResult> chat(List<JsonObject> messages, JsonArray tools) {
+        return chat(messages, tools, null);
+    }
+
+    public CompletableFuture<ChatResult> chat(List<JsonObject> messages, JsonArray tools, CancelToken cancelToken) {
         // 【v22·分散防篡改】检查点 #2（LLM 调用入口）：篡改锁定后模型请求直接拒绝——
         // 不依赖 AgentExecutor 单点检查，攻击者 patch 一处还有此处兜底
         if (cn.shabaoai.companion.protect.GuardCore.isTampered()) {
             return CompletableFuture.failedFuture(new IllegalStateException("程序完整性校验失败，AI 功能已锁定"));
+        }
+        if (cancelToken != null && cancelToken.isCancelled()) {
+            return CompletableFuture.failedFuture(new CancellationException("LLM 请求在发送前已取消"));
         }
         ModConfig.Provider p = ModConfig.get().llm;
         if (blank(p.baseUrl()) || blank(p.model())) {
@@ -104,7 +112,7 @@ public final class LlmClient {
         JsonArray arr = new JsonArray();
         for (JsonObject m : messages) arr.add(m);
         int step = STEP_COUNTER.incrementAndGet();
-        return sendChat(p, arr, step, tools).thenApply(body -> extractChatResult(body, step));
+        return sendChat(p, arr, step, tools, cancelToken).thenApply(body -> extractChatResult(body, step));
     }
 
     /**
@@ -134,9 +142,20 @@ public final class LlmClient {
                                                   Consumer<String> onDelta,
                                                   Consumer<String> onReasoning,
                                                   JsonArray tools) {
+        return chatStream(messages, onDelta, onReasoning, tools, null);
+    }
+
+    public CompletableFuture<ChatResult> chatStream(List<JsonObject> messages,
+                                                  Consumer<String> onDelta,
+                                                  Consumer<String> onReasoning,
+                                                  JsonArray tools,
+                                                  CancelToken cancelToken) {
         // 【v22·分散防篡改】检查点 #3（流式 LLM 入口）：与 chat 一致，篡改即拒绝
         if (cn.shabaoai.companion.protect.GuardCore.isTampered()) {
             return CompletableFuture.failedFuture(new IllegalStateException("程序完整性校验失败，AI 功能已锁定"));
+        }
+        if (cancelToken != null && cancelToken.isCancelled()) {
+            return CompletableFuture.failedFuture(new CancellationException("SSE 请求在发送前已取消"));
         }
         ModConfig config = ModConfig.get();
         ModConfig.Provider p = config.llm;
@@ -179,19 +198,33 @@ public final class LlmClient {
         int step = STEP_COUNTER.incrementAndGet();
         AgentLogger.logRequest(step, bodyJson + " (stream" + (config.thinkingMode ? "+thinking" : "") + ")");
 
-        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(trimSlash(p.baseUrl()) + "/chat/completions"))
+        String endpoint = trimSlash(p.baseUrl()) + "/chat/completions";
+        String hostLabel = hostOf(p.baseUrl());
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(endpoint))
                 .timeout(Duration.ofSeconds(180))  // 思考模式可能较久，给更长超时
                 .header("Content-Type", "application/json")
                 .header("Accept", "text/event-stream")
                 .POST(HttpRequest.BodyPublishers.ofString(bodyJson));
-        if (!blank(p.apiKey())) request.header("Authorization", "Bearer " + p.apiKey());
+        if (!blank(p.apiKey())) request.header("Authorization", "Bearer " + p.apiKey().trim());
 
         Instant start = Instant.now();
         CompletableFuture<ChatResult> result = new CompletableFuture<>();
 
         // 用 ofInputStream 拿到原始字节流，readLine 会阻塞到一行到达就返回（真正流式）
-        HTTP.sendAsync(request.build(), HttpResponse.BodyHandlers.ofInputStream())
-                .thenAccept(response -> {
+        CompletableFuture<HttpResponse<java.io.InputStream>> httpFuture =
+                HTTP.sendAsync(request.build(), HttpResponse.BodyHandlers.ofInputStream());
+        if (cancelToken != null) {
+            cancelToken.onCancel(() -> {
+                httpFuture.cancel(true);
+                result.completeExceptionally(new CancellationException("SSE 流已取消"));
+            });
+        }
+        httpFuture.thenAccept(response -> {
+                    if (cancelToken != null && cancelToken.isCancelled()) {
+                        closeQuietly(response.body());
+                        result.completeExceptionally(new CancellationException("SSE 响应到达时已取消"));
+                        return;
+                    }
                     // 【H4】先检查状态码：401/429/5xx 时 body 是错误 JSON，SSE 循环读不到 data:
                     // 若不检查会被静默当成"空回复"，玩家看到"完成。"实际调用失败
                     if (response.statusCode() / 100 != 2) {
@@ -200,10 +233,13 @@ public final class LlmClient {
                             errBody = new String(response.body().readAllBytes(),
                                     java.nio.charset.StandardCharsets.UTF_8);
                         } catch (Exception ignored) {}
-                        AgentLogger.logError(step, "LLM HTTP " + response.statusCode() + ": " + errBody);
+                        AgentLogger.logError(step, "LLM HTTP " + response.statusCode() + " [" + hostLabel + "]: " + errBody);
                         result.completeExceptionally(new IllegalStateException(
-                                "LLM HTTP " + response.statusCode() + ": " + errBody));
+                                "LLM HTTP " + response.statusCode() + " [" + hostLabel + "]: " + errBody));
                         return;
+                    }
+                    if (cancelToken != null) {
+                        cancelToken.onCancel(() -> closeQuietly(response.body()));
                     }
                     // 响应头到达，开始读 body（在异步线程，不阻塞 HttpClient）
                     CompletableFuture.runAsync(() -> {
@@ -220,6 +256,10 @@ public final class LlmClient {
                                 new java.io.InputStreamReader(response.body(), java.nio.charset.StandardCharsets.UTF_8))) {
                             String line;
                             while ((line = reader.readLine()) != null) {
+                                if (cancelToken != null && cancelToken.isCancelled()) {
+                                    result.completeExceptionally(new CancellationException("SSE 读取被取消"));
+                                    return;
+                                }
                                 // 记录 SSE 首事件到达时间（连接建立，但 LLM 可能还在 prefill）
                                 if (!firstByteLogged) {
                                     firstByteLogged = true;
@@ -293,6 +333,10 @@ public final class LlmClient {
                                     // 跳过无法解析的行（如心跳、注释）
                                 }
                             }
+                            if (cancelToken != null && cancelToken.isCancelled()) {
+                                result.completeExceptionally(new CancellationException("SSE 流已取消"));
+                                return;
+                            }
                             Duration elapsed = Duration.between(start, Instant.now());
                             // 【修I】finish_reason 日志：length=响应被上游截断（模型没写完，
                             // blocks 数组可能在尾部被砍），stop=自然收尾。下次日志即可定性
@@ -330,7 +374,11 @@ public final class LlmClient {
                             AgentLogger.logToolCalls(step, toolCalls);
                             result.complete(new ChatResult(content, reasoning, toolCalls, promptTokens));
                         } catch (Exception e) {
-                            result.completeExceptionally(e);
+                            if (cancelToken != null && cancelToken.isCancelled()) {
+                                result.completeExceptionally(new CancellationException("SSE 读取被取消"));
+                            } else {
+                                result.completeExceptionally(e);
+                            }
                         }
                     }, STREAM_READERS);
                 })
@@ -345,7 +393,8 @@ public final class LlmClient {
      * 实际发送 HTTP 请求并返回响应体字符串。
      * 记录请求/响应日志和耗时，方便排查"思考慢"问题。
      */
-    private CompletableFuture<String> sendChat(ModConfig.Provider p, JsonArray messages, int step, JsonArray tools) {
+    private CompletableFuture<String> sendChat(ModConfig.Provider p, JsonArray messages, int step,
+                                               JsonArray tools, CancelToken cancelToken) {
         JsonObject body = new JsonObject();
         body.addProperty("model", p.model());
         body.addProperty("temperature", 0.4);
@@ -359,31 +408,36 @@ public final class LlmClient {
         // 记录请求日志
         AgentLogger.logRequest(step, bodyJson);
 
+        String hostLabel = hostOf(p.baseUrl());
         HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(trimSlash(p.baseUrl()) + "/chat/completions"))
                 .timeout(Duration.ofSeconds(90)).header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(bodyJson));
-        if (!blank(p.apiKey())) request.header("Authorization", "Bearer " + p.apiKey());
+        if (!blank(p.apiKey())) request.header("Authorization", "Bearer " + p.apiKey().trim());
 
         Instant start = Instant.now();
-        return HTTP.sendAsync(request.build(), HttpResponse.BodyHandlers.ofString())
-                .thenApply(response -> {
+        CompletableFuture<HttpResponse<String>> httpFuture =
+                HTTP.sendAsync(request.build(), HttpResponse.BodyHandlers.ofString());
+        if (cancelToken != null) {
+            cancelToken.onCancel(() -> httpFuture.cancel(true));
+        }
+        return httpFuture.thenApply(response -> {
                     Duration elapsed = Duration.between(start, Instant.now());
                     // 【日志】非 2xx 也记录原始错误 body：AgentExecutor 侧只拿到异常 message，
                     // 这里直接记全（ask 单轮聊天路径的异常不经过 AgentExecutor，更需要本行）
                     if (response.statusCode() / 100 != 2) {
-                        AgentLogger.logError(step, "LLM HTTP " + response.statusCode() + ": " + response.body());
+                        AgentLogger.logError(step, "LLM HTTP " + response.statusCode() + " [" + hostLabel + "]: " + response.body());
                     } else {
                         // 记录响应日志（含耗时）
                         AgentLogger.logResponse(step, response.body(), elapsed);
                     }
-                    return extractBody(response);
+                    return extractBody(response, hostLabel);
                 });
     }
 
     /** 从 HTTP 响应中提取 body，非 2xx 抛异常 */
-    private String extractBody(HttpResponse<String> response) {
+    private String extractBody(HttpResponse<String> response, String hostLabel) {
         if (response.statusCode() / 100 != 2) {
-            throw new IllegalStateException("LLM HTTP " + response.statusCode() + ": " + response.body());
+            throw new IllegalStateException("LLM HTTP " + response.statusCode() + " [" + hostLabel + "]: " + response.body());
         }
         return response.body();
     }
@@ -443,6 +497,18 @@ public final class LlmClient {
     private static JsonObject message(String role, String content) { JsonObject o = new JsonObject(); o.addProperty("role", role); o.addProperty("content", content); return o; }
     private static boolean blank(String s) { return s == null || s.isBlank(); }
     private static String trimSlash(String s) { return s.endsWith("/") ? s.substring(0, s.length() - 1) : s; }
+    private static String hostOf(String url) {
+        try {
+            String host = URI.create(url.trim()).getHost();
+            return host == null ? url : host;
+        } catch (Exception e) {
+            return String.valueOf(url);
+        }
+    }
+    private static void closeQuietly(java.io.Closeable c) {
+        if (c == null) return;
+        try { c.close(); } catch (Exception ignored) {}
+    }
 
     /**
      * 从文本中提取最后一个完整的 JSON 对象。

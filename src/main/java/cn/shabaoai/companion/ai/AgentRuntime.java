@@ -20,6 +20,7 @@ package cn.shabaoai.companion.ai;
 import cn.shabaoai.companion.ai.skill.FollowSkill;
 import cn.shabaoai.companion.ai.skill.SafetySkill;
 import cn.shabaoai.companion.ai.skill.TorchAssistSkill;
+import cn.shabaoai.companion.ai.skill.UnstuckSkill;
 import cn.shabaoai.companion.entity.CompanionManager;
 import com.google.gson.JsonObject;
 import net.minecraft.entity.mob.HostileEntity;
@@ -93,6 +94,8 @@ public final class AgentRuntime {
      * 一律丢弃。保证"玩家最新指令永远不可被旧 AI 决策覆盖"。
      */
     private final Map<UUID, Long> controlEpoch = new ConcurrentHashMap<>();
+    /** 玩家 UUID → 正在飞行中的 LLM/SSE 请求取消令牌（hardStop / 清场时物理断开网络流） */
+    private final Map<UUID, Set<CancelToken>> activeCancelTokens = new ConcurrentHashMap<>();
 
     /** 心跳节流时间戳（epoch ms；tick 仅主线程调用，无需 volatile） */
     private long lastFast, lastSkill, lastReplan, lastPulse;
@@ -121,6 +124,7 @@ public final class AgentRuntime {
      */
     private void registerSkills() {
         skills.register(new FollowSkill());
+        skills.register(new UnstuckSkill());
         skills.register(new TorchAssistSkill());
         skills.register(new SafetySkill());
     }
@@ -154,6 +158,8 @@ public final class AgentRuntime {
         events.clear();
         ConfirmationManager.cancelAll();
         for (UUID uid : new HashSet<>(controlEpoch.keySet())) bumpControlEpoch(uid);
+        for (UUID uid : new HashSet<>(activeCancelTokens.keySet())) cancelActiveRequests(uid);
+        activeCancelTokens.clear();
         EpisodicMemory.get().closeAll("server_stopped");
         interactions.clearAll();
         RelationshipManager.get().clearCache();
@@ -445,10 +451,38 @@ public final class AgentRuntime {
      *   <li><b>身体</b>：取消 goal + 关闭跟随（navigation.stop 物理急停）+ 释放 Goal 技能</li>
      * </ul>
      */
+    /** 绑定一个与玩家会话关联的 LLM/SSE 物理取消令牌，返回给请求发送方并在结束时解绑 */
+    public CancelToken bindCancelToken(UUID player) {
+        CancelToken token = new CancelToken();
+        if (player != null) {
+            activeCancelTokens.computeIfAbsent(player, k -> ConcurrentHashMap.newKeySet()).add(token);
+        }
+        return token;
+    }
+
+    /** 请求自然结束后移除取消令牌，避免集合长期累积 */
+    public void unbindCancelToken(UUID player, CancelToken token) {
+        if (player == null || token == null) return;
+        Set<CancelToken> set = activeCancelTokens.get(player);
+        if (set != null) set.remove(token);
+    }
+
+    /** 立即物理取消指定玩家所有正在进行中的 HTTP/SSE 请求 */
+    public void cancelActiveRequests(UUID player) {
+        if (player == null) return;
+        Set<CancelToken> set = activeCancelTokens.remove(player);
+        if (set != null) {
+            for (CancelToken token : set) {
+                token.cancel();
+            }
+        }
+    }
+
     public void hardStop(UUID player) {
         if (player == null) return;
         invalidateBackgroundBrain(player);
         bumpControlEpoch(player);
+        cancelActiveRequests(player);
         brain.clearQueues(player);
         ConfirmationManager.cancel(player);
         // 取消 goal + 关跟随急停 + 释放 Goal 关联技能（与 cancel_goal 同一套清理）
