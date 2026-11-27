@@ -237,6 +237,7 @@ final class ShabaoUiStyle {
     static int phaseColor(Theme th, String phase) {
         if (phase == null || phase.isBlank() || "idle".equals(phase)) return th.ok();
         if ("thinking".equals(phase)) return th.thoughtBar();
+        if ("tool".equals(phase)) return th.warn();
         if ("streaming".equals(phase)) return th.accent();
         if ("confirm".equals(phase)) return th.warn();
         return th.accent();
@@ -246,6 +247,9 @@ final class ShabaoUiStyle {
         if (phase == null || phase.isBlank() || "idle".equals(phase)) return "在线";
         if ("thinking".equals(phase)) {
             return durationMs > 0 ? String.format("思考中 %.1fs", durationMs / 1000.0) : "正在思考…";
+        }
+        if ("tool".equals(phase)) {
+            return (title != null && !title.isBlank()) ? ("调用 · " + title) : "执行工具中…";
         }
         if ("streaming".equals(phase)) return "正在输入…";
         if ("confirm".equals(phase)) return "等待确认";

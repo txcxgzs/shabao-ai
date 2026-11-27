@@ -175,12 +175,16 @@ def start_mock_llm_server(stats: MockStats):
             stream = bool(req.get("stream", False))
             msgs = req.get("messages", [])
             user_texts = [str(m.get("content", "")) for m in msgs if m.get("role") == "user"]
-            # 只看真实对话部分（剥离瞬态 <runtime_state> 中的历史回忆），避免历史关键词误触发场景
+            # 只看真实对话部分（剥离瞬态 <runtime_state> 中的历史回忆），避免历史关键词与结尾瞬态 user 消息误导判断
             clean_users = [t.split("<runtime_state>")[0] for t in user_texts]
-            last_user = clean_users[-1] if clean_users else ""
+            last_user = next((t for t in reversed(clean_users) if t.strip()), "")
             combined_user = "\n".join(clean_users)
-            last_user_idx = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=-1)
-            has_tool_result_this_turn = any(m.get("role") == "tool" for m in msgs[last_user_idx + 1:])
+            last_real_user_idx = max(
+                (i for i, m in enumerate(msgs)
+                 if m.get("role") == "user" and str(m.get("content", "")).split("<runtime_state>")[0].strip()),
+                default=-1,
+            )
+            has_tool_result_this_turn = any(m.get("role") == "tool" for m in msgs[last_real_user_idx + 1:])
 
             with stats.lock:
                 stats.requests += 1

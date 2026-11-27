@@ -1165,12 +1165,18 @@ public final class AgentExecutor {
             // （思考已在 roleMessageWithReasoning 中作为 reasoning_content 回传，无需再以 user 消息重复，
             //   重复回灌会污染上下文，导致 AI 把历史想法当成新输入）
             String thought = extractThought(reply);
-            if (thought != null && !thought.isBlank() && player.getServer() != null) {
-                // 思考内容显示给玩家：截断过长文本避免刷屏（保留前 200 字）
-                String display = thought.length() > 200 ? thought.substring(0, 200) + "..." : thought;
-                String companionName = ModConfig.normalizeCompanionName(ModConfig.get().companionName);
-                player.getServer().execute(() -> player.sendMessage(
-                        Text.literal("§7[" + companionName + "想] " + display)));
+            if (thought != null && !thought.isBlank()) {
+                if ((result.reasoning() == null || result.reasoning().isBlank())) {
+                    CompanionManager.sendUiEvent(player, cn.shabaoai.companion.net.CompanionUiPayload.safe(
+                            "reasoning_full", "步骤" + (step + 1), thought, 0));
+                }
+                if (player.getServer() != null) {
+                    // 思考内容显示给玩家：截断过长文本避免刷屏（保留前 200 字）
+                    String display = thought.length() > 200 ? thought.substring(0, 200) + "..." : thought;
+                    String companionName = ModConfig.normalizeCompanionName(ModConfig.get().companionName);
+                    player.getServer().execute(() -> player.sendMessage(
+                            Text.literal("§7[" + companionName + "想] " + display)));
+                }
             }
 
             // 【P0-M1 修1】顺序执行本条回复解析出的全部动作（逻辑在 handleActionSequence）
@@ -1594,6 +1600,15 @@ public final class AgentExecutor {
                                                      SessionState state) {
         // 【F4】每个动作都记日志（原来只有 PLACE/BUILD_PLAN 记，plan/scan/query/walk 全缺失）
         AgentLogger.logAction(step, action.type.name(), summarizeArgs(action));
+        boolean traceUi = shouldTraceUiAction(action);
+        String uiLabel = traceUi ? describeAction(action) : "";
+        String uiArgs = traceUi ? abbreviate(summarizeArgs(action), 240) : "";
+        long actionStartMs = System.currentTimeMillis();
+        if (traceUi) {
+            CompanionManager.setLiveStatus(player.getUuid(), uiLabel + "…");
+            CompanionManager.sendUiEvent(player, cn.shabaoai.companion.net.CompanionUiPayload.safe(
+                    "tool_start", uiLabel, uiArgs == null ? "" : uiArgs, step + 1));
+        }
         CompletableFuture<String> execution = switch (action.type) {
             case SCAN, QUERY -> runOnMainThread(player, () -> executeSyncAction(player, action, config));
             case QUERY_BLOCK -> executeQueryBlock(action);
@@ -1639,6 +1654,13 @@ public final class AgentExecutor {
             default -> CompletableFuture.completedFuture(action.reply == null ? "" : action.reply);
         };
         return execution.whenComplete((value, error) -> {
+            if (traceUi) {
+                int elapsed = (int) Math.max(1L, System.currentTimeMillis() - actionStartMs);
+                String endTitle = (error == null ? "ok:" : "err:") + uiLabel;
+                String endDetail = abbreviate(error == null ? value : error.getMessage(), 320);
+                CompanionManager.sendUiEvent(player, cn.shabaoai.companion.net.CompanionUiPayload.safe(
+                        "tool_end", endTitle, endDetail == null ? "" : endDetail, elapsed));
+            }
             if (action.type == AgentAction.Type.FINISH || action.type == AgentAction.Type.SPEAK
                     || action.type == AgentAction.Type.RELATIONSHIP
                     || action.type == AgentAction.Type.SOCIAL_INTERACTION) return;
@@ -1659,6 +1681,14 @@ public final class AgentExecutor {
                         EpisodicMemory.Source.BRAIN, null, result, text, details);
             });
         });
+    }
+
+    private static boolean shouldTraceUiAction(AgentAction action) {
+        if (action == null) return false;
+        return switch (action.type) {
+            case FINISH, SPEAK, SCHEDULE_THINK -> false;
+            default -> true;
+        };
     }
 
     private static String abbreviate(String value, int max) {

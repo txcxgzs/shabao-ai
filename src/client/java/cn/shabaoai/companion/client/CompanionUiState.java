@@ -18,19 +18,30 @@ import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
- * 客户端对话与实时状态容器：驱动独立对话窗、HUD 状态胶囊与确认卡片。
+ * 客户端对话与实时过程追踪容器：
+ * 驱动独立对话窗、可折叠思考/工具调用过程条、HUD 状态胶囊与确认卡片。
  */
 public final class CompanionUiState {
 
-    public record Bubble(boolean fromUser, String sender, String text, String reasoning, String time) {}
+    /** 单个过程步（thought = 思考，tool = 工具/动作调用；status = running / ok / err）。 */
+    public record TraceStep(String kind, String title, String detail, String status, int durationMs) {}
+
+    public record Bubble(int id, boolean fromUser, String sender, String text,
+                         String reasoning, List<TraceStep> traces, String time) {}
 
     private static final int MAX_BUBBLES = 80;
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm");
 
+    private static int nextBubbleId = 1;
     private static final List<Bubble> BUBBLES = new ArrayList<>();
+    private static final List<TraceStep> IN_FLIGHT_TRACES = new ArrayList<>();
+    private static final Set<Integer> EXPANDED_TRACE_IDS = new HashSet<>();
+
     private static volatile String livePhase = "";
     private static volatile String liveTitle = "";
     private static volatile String livePreview = "";
@@ -51,15 +62,25 @@ public final class CompanionUiState {
         String now = LocalTime.now().format(TIME_FMT);
         switch (p.kind()) {
             case "user_msg" -> {
+                if (!IN_FLIGHT_TRACES.isEmpty()) {
+                    // 若上一轮中途急停/静默收尾未吐出 assistant_msg，在下一轮开始前收口其过程条
+                    appendBubble(new Bubble(nextBubbleId++, false, "", "", lastReasoning,
+                            List.copyOf(IN_FLIGHT_TRACES), now));
+                    IN_FLIGHT_TRACES.clear();
+                    lastReasoning = "";
+                }
                 String t = p.text() == null ? "" : p.text().trim();
                 if (!t.isEmpty()) {
-                    appendBubble(new Bubble(true, p.title(), t, "", now));
+                    appendBubble(new Bubble(nextBubbleId++, true, p.title(), t, "", List.of(), now));
                 }
             }
             case "assistant_msg" -> {
                 String t = p.text() == null ? "" : p.text().trim();
                 if (!t.isEmpty()) {
-                    appendBubble(new Bubble(false, p.title(), t, lastReasoning, now));
+                    List<TraceStep> traces = IN_FLIGHT_TRACES.isEmpty()
+                            ? List.of() : List.copyOf(IN_FLIGHT_TRACES);
+                    appendBubble(new Bubble(nextBubbleId++, false, p.title(), t, lastReasoning, traces, now));
+                    IN_FLIGHT_TRACES.clear();
                     lastReasoning = "";
                 }
                 livePhase = "";
@@ -77,9 +98,54 @@ public final class CompanionUiState {
                 livePreview = p.text();
                 liveDurationMs = p.durationMs();
             }
-            case "reasoning_full" -> lastReasoning = p.text() == null ? "" : p.text();
+            case "reasoning_full" -> {
+                String txt = p.text() == null ? "" : p.text().trim();
+                if (!txt.isEmpty()) {
+                    String title = p.title() == null || p.title().isBlank() ? "思考" : p.title();
+                    boolean dup = !IN_FLIGHT_TRACES.isEmpty()
+                            && "thought".equals(IN_FLIGHT_TRACES.get(IN_FLIGHT_TRACES.size() - 1).kind())
+                            && txt.equals(IN_FLIGHT_TRACES.get(IN_FLIGHT_TRACES.size() - 1).detail());
+                    if (!dup) {
+                        IN_FLIGHT_TRACES.add(new TraceStep("thought", title, txt, "ok", p.durationMs()));
+                        lastReasoning = lastReasoning.isEmpty() ? txt : (lastReasoning + "\n\n" + txt);
+                    }
+                }
+            }
+            case "tool_start" -> {
+                String label = p.title() == null || p.title().isBlank() ? "执行动作" : p.title();
+                String args = p.text() == null ? "" : p.text().trim();
+                IN_FLIGHT_TRACES.add(new TraceStep("tool", label, args, "running", 0));
+                livePhase = "tool";
+                liveTitle = label;
+                livePreview = args;
+                liveDurationMs = 0;
+            }
+            case "tool_end" -> {
+                String rawTitle = p.title() == null ? "" : p.title();
+                String st = rawTitle.startsWith("err:") ? "err" : "ok";
+                String label = rawTitle.startsWith("ok:") || rawTitle.startsWith("err:")
+                        ? rawTitle.substring(rawTitle.indexOf(':') + 1)
+                        : (rawTitle.isBlank() ? "执行动作" : rawTitle);
+                String result = p.text() == null ? "" : p.text().trim();
+                int matchIdx = -1;
+                for (int i = IN_FLIGHT_TRACES.size() - 1; i >= 0; i--) {
+                    TraceStep s = IN_FLIGHT_TRACES.get(i);
+                    if ("tool".equals(s.kind()) && "running".equals(s.status()) && s.title().equals(label)) {
+                        matchIdx = i;
+                        break;
+                    }
+                }
+                if (matchIdx >= 0) {
+                    TraceStep prev = IN_FLIGHT_TRACES.get(matchIdx);
+                    String combined = combineArgsAndResult(prev.detail(), result);
+                    IN_FLIGHT_TRACES.set(matchIdx, new TraceStep("tool", label, combined, st, p.durationMs()));
+                } else {
+                    IN_FLIGHT_TRACES.add(new TraceStep("tool", label, result, st, p.durationMs()));
+                }
+            }
             case "status" -> {
-                livePhase = p.text() == null ? "" : p.text();
+                String nextPhase = p.text() == null ? "" : p.text();
+                livePhase = nextPhase;
                 liveTitle = p.title();
                 livePreview = "";
                 liveDurationMs = p.durationMs();
@@ -93,6 +159,8 @@ public final class CompanionUiState {
             case "confirm_clear" -> clearConfirm();
             case "clear_history" -> {
                 BUBBLES.clear();
+                IN_FLIGHT_TRACES.clear();
+                EXPANDED_TRACE_IDS.clear();
                 lastReasoning = "";
                 livePhase = "";
                 livePreview = "";
@@ -101,8 +169,16 @@ public final class CompanionUiState {
         }
     }
 
+    private static String combineArgsAndResult(String args, String result) {
+        boolean hasArgs = args != null && !args.isBlank();
+        boolean hasRes = result != null && !result.isBlank();
+        if (hasArgs && hasRes) return "入参: " + args + "\n结果: " + result;
+        if (hasRes) return "结果: " + result;
+        if (hasArgs) return "入参: " + args;
+        return "";
+    }
+
     private static void appendBubble(Bubble b) {
-        // 避免客户端本地预先插入与服务端回推重复
         if (!BUBBLES.isEmpty()) {
             Bubble last = BUBBLES.get(BUBBLES.size() - 1);
             if (last.fromUser() == b.fromUser() && last.text().equals(b.text()) && b.fromUser()) {
@@ -111,7 +187,8 @@ public final class CompanionUiState {
         }
         BUBBLES.add(b);
         while (BUBBLES.size() > MAX_BUBBLES) {
-            BUBBLES.remove(0);
+            Bubble evicted = BUBBLES.remove(0);
+            EXPANDED_TRACE_IDS.remove(evicted.id());
         }
     }
 
@@ -119,19 +196,34 @@ public final class CompanionUiState {
         return Collections.unmodifiableList(new ArrayList<>(BUBBLES));
     }
 
+    public static synchronized List<TraceStep> snapshotLiveTraces() {
+        return Collections.unmodifiableList(new ArrayList<>(IN_FLIGHT_TRACES));
+    }
+
+    public static synchronized boolean isTraceExpanded(int bubbleId) {
+        return EXPANDED_TRACE_IDS.contains(bubbleId);
+    }
+
+    public static synchronized void toggleTraceExpanded(int bubbleId) {
+        if (!EXPANDED_TRACE_IDS.add(bubbleId)) {
+            EXPANDED_TRACE_IDS.remove(bubbleId);
+        }
+    }
+
     public static void sendUserMessage(String text) {
-        String s = text == null ? "" : text.trim();
-        if (s.isEmpty()) return;
+        if (text == null || text.isBlank()) return;
+        String trimmed = text.trim();
         if (ClientPlayNetworking.canSend(AiPromptPayload.ID)) {
-            ClientPlayNetworking.send(new AiPromptPayload(s));
+            ClientPlayNetworking.send(new AiPromptPayload(trimmed));
         }
     }
 
     public static void sendConfirm(boolean approved) {
-        clearConfirm();
+        if (!hasPendingConfirm()) return;
         if (ClientPlayNetworking.canSend(AiConfirmPayload.ID)) {
             ClientPlayNetworking.send(new AiConfirmPayload(approved));
         }
+        clearConfirm();
     }
 
     public static void clearConfirm() {
@@ -142,20 +234,19 @@ public final class CompanionUiState {
     public static boolean hasPendingConfirm() {
         if (confirmPrompt == null) return false;
         if (System.currentTimeMillis() > confirmDeadlineMs) {
-            confirmPrompt = null;
+            clearConfirm();
             return false;
         }
         return true;
     }
 
     public static String getConfirmTitle() { return confirmTitle; }
-    public static String getConfirmPrompt() { return confirmPrompt; }
+    public static String getConfirmPrompt() { return confirmPrompt == null ? "" : confirmPrompt; }
 
     public static float getConfirmProgress() {
-        if (!hasPendingConfirm()) return 0f;
-        long total = Math.max(1, confirmDeadlineMs - confirmStartMs);
-        long rem = Math.max(0, confirmDeadlineMs - System.currentTimeMillis());
-        return (float) rem / (float) total;
+        long total = Math.max(1L, confirmDeadlineMs - confirmStartMs);
+        long rem = Math.max(0L, confirmDeadlineMs - System.currentTimeMillis());
+        return Math.min(1.0F, (float) rem / (float) total);
     }
 
     public static String getLivePhase() { return livePhase; }

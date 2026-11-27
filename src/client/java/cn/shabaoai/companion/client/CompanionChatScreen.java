@@ -31,12 +31,15 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 沙包 AI 对话面板（G 键打开）：对齐 Telegram Desktop × Numen 双栏布局与 12×12 pixelarticons 图标。
+ * 沙包 AI 对话面板（G 键打开）：
+ * 对齐 Telegram Desktop × Numen 双栏布局、12×12 pixelarticons 图标、以及可点击折叠/展开的
+ * 思考与工具调用过程条（Chip）。
  */
 public final class CompanionChatScreen extends Screen {
 
     private static final String[] QUICK_PROMPTS = {"跟我走", "停下等我", "附近勘察", "查沙包设定"};
     private static final String[] QUICK_COMMANDS = {"跟我走", "停下等我", "扫描周围环境有什么", "请用MCP工具查询一下沙包设定"};
+    private static final String[] SPIN = {"|", "/", "-", "\\"};
     private static final long OPEN_MS = 140L;
 
     private final long openedAtMs = System.currentTimeMillis();
@@ -189,7 +192,7 @@ public final class CompanionChatScreen extends Screen {
         listBottom = composerY - confirmH - 1;
         listH = Math.max(30, listBottom - listY);
 
-        renderChatMessages(ctx, th, companionName, bubbles);
+        renderChatMessages(ctx, th, mouseX, mouseY, companionName, bubbles);
 
         if (confirmH > 0) {
             renderConfirmStrip(ctx, th, mouseX, mouseY, composerY - confirmH);
@@ -218,7 +221,6 @@ public final class CompanionChatScreen extends Screen {
 
         ctx.fill(sx, panelY + 1, sx + sw, panelY + panelH - 1, th.band());
 
-        // 左栏顶条
         ctx.drawText(this.textRenderer, "沙包 AI", sx + 9, panelY + 10, th.text(), false);
         ShabaoUiStyle.Rect themeRect = ShabaoUiStyle.drawGhostSprite(ctx,
                 sx + sw - 22, panelY + 5, 18,
@@ -227,7 +229,6 @@ public final class CompanionChatScreen extends Screen {
         clickZones.add(new ShabaoUiStyle.ActionZone(themeRect, () -> ShabaoUiStyle.darkMode = !ShabaoUiStyle.darkMode,
                 th.dark() ? "切换日间主题" : "切换夜间主题"));
 
-        // 选中同伴槽（Telegram 饱和蓝色行）
         int slotY = panelY + ShabaoUiStyle.HEADER_H + 1;
         int slotH = 38;
         ctx.fill(sx, slotY, sx + sw, slotY + slotH, th.active());
@@ -243,12 +244,16 @@ public final class CompanionChatScreen extends Screen {
             ctx.drawText(this.textRenderer, lastTime, sx + sw - timeW - 7, slotY + 7, 0xDDF0F8FF, false);
         }
 
-        String preview = bubbles.isEmpty()
-                ? "等待对话…"
-                : bubbles.get(bubbles.size() - 1).text().replace('\n', ' ');
+        String preview = "等待对话…";
+        for (int i = bubbles.size() - 1; i >= 0; i--) {
+            String txt = bubbles.get(i).text();
+            if (txt != null && !txt.isBlank()) {
+                preview = txt.replace('\n', ' ');
+                break;
+            }
+        }
         ctx.drawText(this.textRenderer, ellipsize(preview, sw - 44), nameX, slotY + 20, 0xFFF2F9FF, false);
 
-        // 状态摘要（小图标 + 简洁文字）
         int y = slotY + slotH + 9;
         String phase = CompanionUiState.getLivePhase();
         int pCol = ShabaoUiStyle.phaseColor(th, phase);
@@ -333,7 +338,7 @@ public final class CompanionChatScreen extends Screen {
                 ShabaoUiStyle.drawGhostSprite(ctx, rx, by, btnSize, ShabaoUiStyle.ICON_CPU,
                         rOn ? th.accent() : th.faint(), th.accent(), th, mx, my),
                 () -> CompanionUiState.showReasoning = !CompanionUiState.showReasoning,
-                rOn ? "隐藏思考过程" : "显示思考过程"));
+                rOn ? "隐藏思考与工具过程条" : "显示思考与工具过程条"));
 
         ShabaoUiStyle.drawSkinHead(ctx, ShabaoUiStyle.companionSkin(), chatX + 9, panelY + 5, 18);
         int textLeft = chatX + 33;
@@ -346,7 +351,7 @@ public final class CompanionChatScreen extends Screen {
         ctx.drawText(this.textRenderer, ellipsize(sub, maxTitleW), textLeft, panelY + 15, subColor, false);
     }
 
-    private void renderChatMessages(DrawContext ctx, ShabaoUiStyle.Theme th,
+    private void renderChatMessages(DrawContext ctx, ShabaoUiStyle.Theme th, int mx, int my,
                                     String companionName, List<CompanionUiState.Bubble> bubbles) {
         ShabaoUiStyle.drawWallpaper(ctx, chatX + 1, listY, chatW - 2, listH, th);
 
@@ -363,63 +368,78 @@ public final class CompanionChatScreen extends Screen {
         if (bubbles.isEmpty()) {
             totalH += 68;
         } else {
+            Boolean lastVisibleFromUser = null;
             for (int i = 0; i < bubbles.size(); i++) {
                 CompanionUiState.Bubble b = bubbles.get(i);
-                boolean firstInGroup = (i == 0) || (bubbles.get(i - 1).fromUser() != b.fromUser());
-                if (i > 0) {
-                    totalH += firstInGroup ? ShabaoUiStyle.BLOCK_GAP : ShabaoUiStyle.RUN_GAP;
-                }
 
-                List<OrderedText> rLines = List.of();
-                int thoughtH = 0;
-                if (!b.fromUser() && CompanionUiState.showReasoning
-                        && b.reasoning() != null && !b.reasoning().isBlank()) {
-                    rLines = wrapText(b.reasoning(), contentMaxW - 12);
-                    if (!rLines.isEmpty()) {
-                        thoughtH = 12 + rLines.size() * ShabaoUiStyle.LINE_H + 3;
-                        totalH += thoughtH + 3;
+                // 过程块（思考 + 工具调用 Chip）度量
+                ChipLayout chip = null;
+                if (!b.fromUser() && CompanionUiState.showReasoning) {
+                    List<CompanionUiState.TraceStep> traces = resolveTraces(b);
+                    if (!traces.isEmpty()) {
+                        chip = measureChip(b.id(), traces, contentMaxW);
                     }
                 }
 
-                int innerMaxW = Math.max(48, contentMaxW - ShabaoUiStyle.PAD_H * 2);
-                List<OrderedText> bodyLines = wrapText(b.text(), innerMaxW);
-                if (bodyLines.isEmpty()) {
-                    bodyLines = List.of(Text.literal(" ").asOrderedText());
+                boolean hasSpeech = b.text() != null && !b.text().isBlank();
+                if (!hasSpeech && chip == null) {
+                    continue;
                 }
-                int textMaxLineW = 0;
-                for (OrderedText line : bodyLines) {
-                    textMaxLineW = Math.max(textMaxLineW, this.textRenderer.getWidth(line));
+
+                boolean firstInGroup = (lastVisibleFromUser == null) || (lastVisibleFromUser != b.fromUser());
+                if (lastVisibleFromUser != null) {
+                    totalH += firstInGroup ? ShabaoUiStyle.BLOCK_GAP : ShabaoUiStyle.RUN_GAP;
                 }
+                lastVisibleFromUser = b.fromUser();
+
+                if (chip != null) {
+                    totalH += chip.totalH + (hasSpeech ? 3 : 0);
+                }
+                List<OrderedText> bodyLines = List.of();
                 String timeStr = b.time() == null ? "" : b.time();
-                int timeW = timeStr.isEmpty() ? 0 : this.textRenderer.getWidth(timeStr);
-                int lastLineW = this.textRenderer.getWidth(bodyLines.get(bodyLines.size() - 1));
-                boolean timeInline = !timeStr.isEmpty() && (lastLineW + 7 + timeW <= innerMaxW);
+                boolean timeInline = false;
+                int bubbleW = 0;
+                int bubbleH = 0;
 
-                int bubbleInnerW = timeInline
-                        ? Math.max(textMaxLineW, lastLineW + 7 + timeW)
-                        : Math.max(textMaxLineW, timeW);
-                int bubbleW = Math.max(36, Math.min(contentMaxW, bubbleInnerW + ShabaoUiStyle.PAD_H * 2));
-                int bubbleH = ShabaoUiStyle.PAD_V * 2
-                        + bodyLines.size() * ShabaoUiStyle.LINE_H
-                        + (timeInline || timeStr.isEmpty() ? 0 : 9);
-                bubbleH = Math.max(ShabaoUiStyle.AV_SIZE, bubbleH);
+                if (hasSpeech) {
+                    int innerMaxW = Math.max(48, contentMaxW - ShabaoUiStyle.PAD_H * 2);
+                    bodyLines = wrapText(b.text(), innerMaxW);
+                    if (bodyLines.isEmpty()) {
+                        bodyLines = List.of(Text.literal(" ").asOrderedText());
+                    }
+                    int textMaxLineW = 0;
+                    for (OrderedText line : bodyLines) {
+                        textMaxLineW = Math.max(textMaxLineW, this.textRenderer.getWidth(line));
+                    }
+                    int timeW = timeStr.isEmpty() ? 0 : this.textRenderer.getWidth(timeStr);
+                    int lastLineW = this.textRenderer.getWidth(bodyLines.get(bodyLines.size() - 1));
+                    timeInline = !timeStr.isEmpty() && (lastLineW + 7 + timeW <= innerMaxW);
 
-                blocks.add(new RenderedBlock(b, firstInGroup, rLines, thoughtH, bodyLines, timeStr, timeInline, bubbleW, bubbleH));
-                totalH += bubbleH;
+                    int bubbleInnerW = timeInline
+                            ? Math.max(textMaxLineW, lastLineW + 7 + timeW)
+                            : Math.max(textMaxLineW, timeW);
+                    bubbleW = Math.max(36, Math.min(contentMaxW, bubbleInnerW + ShabaoUiStyle.PAD_H * 2));
+                    bubbleH = ShabaoUiStyle.PAD_V * 2
+                            + bodyLines.size() * ShabaoUiStyle.LINE_H
+                            + (timeInline || timeStr.isEmpty() ? 0 : 9);
+                    bubbleH = Math.max(ShabaoUiStyle.AV_SIZE, bubbleH);
+                    totalH += bubbleH;
+                }
+
+                blocks.add(new RenderedBlock(b, firstInGroup, chip, hasSpeech, bodyLines, timeStr, timeInline, bubbleW, bubbleH));
             }
         }
 
+        // 实时思考 / 工具执行中的过程预览
         String livePhase = CompanionUiState.getLivePhase();
-        boolean showLive = "thinking".equals(livePhase) || "streaming".equals(livePhase);
-        List<OrderedText> liveLines = List.of();
+        List<CompanionUiState.TraceStep> liveTraces = CompanionUiState.snapshotLiveTraces();
+        boolean showLive = CompanionUiState.showReasoning
+                && (!liveTraces.isEmpty() || "thinking".equals(livePhase) || "streaming".equals(livePhase) || "tool".equals(livePhase));
+        List<LiveRow> liveRows = new ArrayList<>();
         int liveH = 0;
         if (showLive) {
-            String preview = CompanionUiState.getLivePreview();
-            String liveTxt = (preview != null && !preview.isBlank())
-                    ? preview
-                    : ("thinking".equals(livePhase) ? "正在思考…" : "正在输出…");
-            liveLines = wrapText(liveTxt, contentMaxW - 18);
-            liveH = 13 + liveLines.size() * ShabaoUiStyle.LINE_H + 5;
+            liveRows = buildLiveRows(livePhase, liveTraces, contentMaxW - 16);
+            liveH = 14 + liveRows.size() * ShabaoUiStyle.LINE_H + 4;
             totalH += ShabaoUiStyle.BLOCK_GAP + liveH;
         }
         totalH += 8;
@@ -441,7 +461,7 @@ public final class CompanionChatScreen extends Screen {
         ctx.drawText(this.textRenderer, datePill, pillX + 7, cursorY + 3, th.serviceFg(), false);
         cursorY += 20;
 
-        if (blocks.isEmpty()) {
+        if (blocks.isEmpty() && !showLive) {
             int cy = listY + Math.max(24, (listH - 52) / 2);
             ShabaoUiStyle.drawSkinHead(ctx, companionSkin, chatX + chatW / 2 - 12, cy, 24);
             String hi = "和 " + companionName + " 聊聊";
@@ -462,43 +482,38 @@ public final class CompanionChatScreen extends Screen {
                     int avX = chatX + 8;
                     int bubX = avX + ShabaoUiStyle.AV_SIZE + ShabaoUiStyle.AV_GAP;
 
-                    if (blk.thoughtH > 0) {
-                        int tx = bubX;
-                        int tw = Math.min(contentMaxW, Math.max(106, blk.bubbleW + 26));
-                        ctx.fill(tx, cursorY, tx + tw, cursorY + blk.thoughtH, th.thoughtWash());
-                        ctx.fill(tx, cursorY, tx + ShabaoUiStyle.TRACE_BAR_W, cursorY + blk.thoughtH, th.thoughtBar());
-                        ctx.drawText(this.textRenderer, "思考过程", tx + 6, cursorY + 2, th.thoughtBar(), false);
-                        int ry = cursorY + 12;
-                        for (OrderedText rl : blk.thoughtLines) {
-                            ctx.drawText(this.textRenderer, rl, tx + 6, ry, th.textDim(), false);
-                            ry += ShabaoUiStyle.LINE_H;
+                    if (blk.chip != null) {
+                        int chipY = cursorY;
+                        renderChip(ctx, th, mx, my, bubX, chipY, b.id(), blk.chip);
+                        cursorY += blk.chip.totalH + (blk.hasSpeech ? 3 : 0);
+                    }
+
+                    if (blk.hasSpeech) {
+                        if (blk.firstInGroup) {
+                            ShabaoUiStyle.drawSkinHead(ctx, companionSkin,
+                                    avX, cursorY + blk.bubbleH - ShabaoUiStyle.AV_SIZE,
+                                    ShabaoUiStyle.AV_SIZE);
                         }
-                        cursorY += blk.thoughtH + 3;
-                    }
 
-                    if (blk.firstInGroup) {
-                        ShabaoUiStyle.drawSkinHead(ctx, companionSkin,
-                                avX, cursorY + blk.bubbleH - ShabaoUiStyle.AV_SIZE,
-                                ShabaoUiStyle.AV_SIZE);
-                    }
+                        ctx.fill(bubX, cursorY, bubX + blk.bubbleW, cursorY + blk.bubbleH, th.aiFill());
+                        if (blk.firstInGroup) {
+                            ShabaoUiStyle.drawBubbleTail(ctx, bubX, cursorY + blk.bubbleH, false, th.aiFill());
+                        }
 
-                    ctx.fill(bubX, cursorY, bubX + blk.bubbleW, cursorY + blk.bubbleH, th.aiFill());
-                    if (blk.firstInGroup) {
-                        ShabaoUiStyle.drawBubbleTail(ctx, bubX, cursorY + blk.bubbleH, false, th.aiFill());
-                    }
-
-                    int ty = cursorY + ShabaoUiStyle.PAD_V;
-                    for (OrderedText line : blk.bodyLines) {
-                        ctx.drawText(this.textRenderer, line, bubX + ShabaoUiStyle.PAD_H, ty, th.text(), false);
-                        ty += ShabaoUiStyle.LINE_H;
-                    }
-                    if (!blk.time.isEmpty()) {
-                        int tw = this.textRenderer.getWidth(blk.time);
-                        int timeX = bubX + blk.bubbleW - ShabaoUiStyle.PAD_H - tw;
-                        int timeY = blk.timeInline
-                                ? cursorY + ShabaoUiStyle.PAD_V + (blk.bodyLines.size() - 1) * ShabaoUiStyle.LINE_H
-                                : cursorY + blk.bubbleH - ShabaoUiStyle.PAD_V - 8;
-                        ctx.drawText(this.textRenderer, blk.time, timeX, timeY, th.inMeta(), false);
+                        int ty = cursorY + ShabaoUiStyle.PAD_V;
+                        for (OrderedText line : blk.bodyLines) {
+                            ctx.drawText(this.textRenderer, line, bubX + ShabaoUiStyle.PAD_H, ty, th.text(), false);
+                            ty += ShabaoUiStyle.LINE_H;
+                        }
+                        if (!blk.time.isEmpty()) {
+                            int tw = this.textRenderer.getWidth(blk.time);
+                            int timeX = bubX + blk.bubbleW - ShabaoUiStyle.PAD_H - tw;
+                            int timeY = blk.timeInline
+                                    ? cursorY + ShabaoUiStyle.PAD_V + (blk.bodyLines.size() - 1) * ShabaoUiStyle.LINE_H
+                                    : cursorY + blk.bubbleH - ShabaoUiStyle.PAD_V - 8;
+                            ctx.drawText(this.textRenderer, blk.time, timeX, timeY, th.inMeta(), false);
+                        }
+                        cursorY += blk.bubbleH;
                     }
                 } else {
                     int avX = chatX + chatW - 10 - ShabaoUiStyle.AV_SIZE;
@@ -528,8 +543,8 @@ public final class CompanionChatScreen extends Screen {
                                 : cursorY + blk.bubbleH - ShabaoUiStyle.PAD_V - 8;
                         ctx.drawText(this.textRenderer, blk.time, timeX, timeY, th.outMeta(), false);
                     }
+                    cursorY += blk.bubbleH;
                 }
-                cursorY += blk.bubbleH;
             }
         }
 
@@ -541,12 +556,13 @@ public final class CompanionChatScreen extends Screen {
             ctx.fill(lx, cursorY, lx + lw, cursorY + liveH, th.thoughtWash());
             ctx.fill(lx, cursorY, lx + ShabaoUiStyle.TRACE_BAR_W, cursorY + liveH, barCol);
 
-            int dots = (int) ((System.currentTimeMillis() / 320L) % 4L);
-            String title = ("thinking".equals(livePhase) ? "正在思考" : "正在回复") + ".".repeat(dots);
-            ctx.drawText(this.textRenderer, title, lx + 6, cursorY + 3, barCol, false);
-            int ly = cursorY + 13;
-            for (OrderedText line : liveLines) {
-                ctx.drawText(this.textRenderer, line, lx + 6, ly, th.textDim(), false);
+            int spinIdx = (int) ((System.currentTimeMillis() / 140L) % SPIN.length);
+            String head = SPIN[spinIdx] + " " + ShabaoUiStyle.phaseLabel(
+                    livePhase, CompanionUiState.getLiveTitle(), CompanionUiState.getLiveDurationMs());
+            ctx.drawText(this.textRenderer, ellipsize(head, lw - 12), lx + 6, cursorY + 3, barCol, false);
+            int ly = cursorY + 14;
+            for (LiveRow row : liveRows) {
+                ctx.drawText(this.textRenderer, row.text, lx + 6, ly, row.color, false);
                 ly += ShabaoUiStyle.LINE_H;
             }
         }
@@ -560,6 +576,145 @@ public final class CompanionChatScreen extends Screen {
             ctx.fill(chatX + chatW - 4, thumbY, chatX + chatW - 2, thumbY + thumbH,
                     (th.dark() ? 0x60FFFFFF : 0x50000000));
         }
+    }
+
+    private List<CompanionUiState.TraceStep> resolveTraces(CompanionUiState.Bubble b) {
+        if (b.traces() != null && !b.traces().isEmpty()) {
+            return b.traces();
+        }
+        if (b.reasoning() != null && !b.reasoning().isBlank()) {
+            return List.of(new CompanionUiState.TraceStep("thought", "思考", b.reasoning(), "ok", 0));
+        }
+        return List.of();
+    }
+
+    private ChipLayout measureChip(int bubbleId, List<CompanionUiState.TraceStep> traces, int maxW) {
+        boolean expanded = CompanionUiState.isTraceExpanded(bubbleId);
+        int thoughtCount = 0;
+        int toolCount = 0;
+        boolean hasError = false;
+        String singleToolName = "";
+        int singleToolMs = 0;
+        for (CompanionUiState.TraceStep s : traces) {
+            if ("thought".equals(s.kind())) thoughtCount++;
+            else {
+                toolCount++;
+                singleToolName = s.title();
+                singleToolMs = s.durationMs();
+            }
+            if ("err".equals(s.status())) hasError = true;
+        }
+        String summary;
+        if (toolCount == 0) {
+            summary = "思考过程 (" + traces.get(0).detail().length() + "字)";
+        } else if (toolCount == 1 && thoughtCount == 0) {
+            summary = singleToolName + (singleToolMs > 0 ? " (" + singleToolMs + "ms)" : "");
+        } else if (toolCount == 1) {
+            summary = "思考 · " + singleToolName + (singleToolMs > 0 ? " (" + singleToolMs + "ms)" : "");
+        } else if (thoughtCount > 0) {
+            summary = "思考 · 调用 " + toolCount + " 个工具";
+        } else {
+            summary = "调用 " + toolCount + " 个工具";
+        }
+        String arrow = expanded ? " ▾" : " ▸";
+        int headerW = Math.min(maxW, Math.max(96, 22 + this.textRenderer.getWidth(summary + arrow) + 8));
+
+        if (!expanded) {
+            return new ChipLayout(summary, arrow, toolCount > 0, hasError, headerW, 15, List.of());
+        }
+
+        int bodyMaxW = maxW;
+        List<ChipDetailLine> lines = new ArrayList<>();
+        for (CompanionUiState.TraceStep s : traces) {
+            if ("thought".equals(s.kind())) {
+                lines.add(new ChipDetailLine(Text.literal("💭 " + s.title()).asOrderedText(), "thought_head"));
+                for (OrderedText ot : wrapText(s.detail(), bodyMaxW - 12)) {
+                    lines.add(new ChipDetailLine(ot, "body"));
+                }
+            } else {
+                String prefix = "err".equals(s.status()) ? "✗ " : "running".equals(s.status()) ? "⟳ " : "✓ ";
+                String head = prefix + s.title() + (s.durationMs() > 0 ? " (" + s.durationMs() + "ms)" : "");
+                String kind = "err".equals(s.status()) ? "tool_err" : "tool_ok";
+                lines.add(new ChipDetailLine(Text.literal(ellipsize(head, bodyMaxW - 12)).asOrderedText(), kind));
+                if (s.detail() != null && !s.detail().isBlank()) {
+                    for (OrderedText ot : wrapText(s.detail(), bodyMaxW - 18)) {
+                        lines.add(new ChipDetailLine(ot, "detail"));
+                    }
+                }
+            }
+        }
+        int totalH = 16 + lines.size() * ShabaoUiStyle.LINE_H + 4;
+        return new ChipLayout(summary, arrow, toolCount > 0, hasError, bodyMaxW, totalH, lines);
+    }
+
+    private void renderChip(DrawContext ctx, ShabaoUiStyle.Theme th, int mx, int my,
+                            int x, int y, int bubbleId, ChipLayout chip) {
+        int h = chip.totalH;
+        int w = chip.width;
+        boolean hoveredHeader = mx >= x && mx < x + w && my >= y && my < y + 15
+                && my >= listY && my < listBottom;
+
+        ctx.fill(x, y, x + w, y + h, th.thoughtWash());
+        if (hoveredHeader) {
+            ctx.fill(x, y, x + w, y + 15, th.hoverWash());
+        }
+        int barCol = chip.hasError ? th.danger() : (chip.hasTool ? th.ok() : th.thoughtBar());
+        ctx.fill(x, y, x + ShabaoUiStyle.TRACE_BAR_W, y + h, barCol);
+
+        ShabaoUiStyle.drawSprite(ctx,
+                chip.hasTool ? ShabaoUiStyle.ICON_PLUG : ShabaoUiStyle.ICON_CPU,
+                x + 6, y + 2, 10, barCol);
+        String clipped = ellipsize(chip.summary, w - 30) + chip.arrow;
+        ctx.drawText(this.textRenderer, clipped, x + 20, y + 3,
+                chip.hasError ? th.danger() : th.textDim(), false);
+
+        if (my >= listY && my < listBottom) {
+            clickZones.add(new ShabaoUiStyle.ActionZone(
+                    new ShabaoUiStyle.Rect(x, y, w, 15),
+                    () -> CompanionUiState.toggleTraceExpanded(bubbleId),
+                    chip.lines.isEmpty() ? "点击展开思考与工具详情" : "点击折叠过程详情"));
+        }
+
+        if (!chip.lines.isEmpty()) {
+            int ly = y + 16;
+            for (ChipDetailLine line : chip.lines) {
+                int col = switch (line.role) {
+                    case "thought_head" -> th.thoughtBar();
+                    case "tool_ok" -> th.ok();
+                    case "tool_err" -> th.danger();
+                    case "detail" -> th.faint();
+                    default -> th.textDim();
+                };
+                int indent = "detail".equals(line.role) ? 12 : 6;
+                ctx.drawText(this.textRenderer, line.text, x + indent, ly, col, false);
+                ly += ShabaoUiStyle.LINE_H;
+            }
+        }
+    }
+
+    private List<LiveRow> buildLiveRows(String livePhase, List<CompanionUiState.TraceStep> traces, int maxW) {
+        ShabaoUiStyle.Theme th = ShabaoUiStyle.theme();
+        List<LiveRow> rows = new ArrayList<>();
+        int start = Math.max(0, traces.size() - 4);
+        int spinIdx = (int) ((System.currentTimeMillis() / 140L) % SPIN.length);
+        for (int i = start; i < traces.size(); i++) {
+            CompanionUiState.TraceStep s = traces.get(i);
+            String prefix = "thought".equals(s.kind()) ? "💭 "
+                    : "running".equals(s.status()) ? (SPIN[spinIdx] + " ")
+                    : "err".equals(s.status()) ? "✗ " : "✓ ";
+            int col = "thought".equals(s.kind()) ? th.thoughtBar()
+                    : "running".equals(s.status()) ? th.warn()
+                    : "err".equals(s.status()) ? th.danger() : th.ok();
+            String label = prefix + s.title() + (s.durationMs() > 0 ? " (" + s.durationMs() + "ms)" : "");
+            rows.add(new LiveRow(Text.literal(ellipsize(label, maxW)).asOrderedText(), col));
+        }
+        String preview = CompanionUiState.getLivePreview();
+        if (preview != null && !preview.isBlank()) {
+            for (OrderedText ot : wrapText(preview, maxW)) {
+                rows.add(new LiveRow(ot, th.textDim()));
+            }
+        }
+        return rows;
     }
 
     private void renderConfirmStrip(DrawContext ctx, ShabaoUiStyle.Theme th, int mx, int my, int y) {
@@ -653,11 +808,18 @@ public final class CompanionChatScreen extends Screen {
         return false;
     }
 
+    private record ChipDetailLine(OrderedText text, String role) {}
+
+    private record ChipLayout(String summary, String arrow, boolean hasTool, boolean hasError,
+                              int width, int totalH, List<ChipDetailLine> lines) {}
+
+    private record LiveRow(OrderedText text, int color) {}
+
     private record RenderedBlock(
             CompanionUiState.Bubble bubble,
             boolean firstInGroup,
-            List<OrderedText> thoughtLines,
-            int thoughtH,
+            ChipLayout chip,
+            boolean hasSpeech,
             List<OrderedText> bodyLines,
             String time,
             boolean timeInline,
