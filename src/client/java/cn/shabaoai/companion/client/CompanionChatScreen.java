@@ -31,11 +31,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 沙包 AI 对话面板（G 键打开）。
- *
- * <p>去线框设计：对齐 Telegram Desktop 双栏层级与 Night/Day 色板，
- * 气泡、头像与服务提示完全无硬描边；操作区使用 GHOST 像素微图标 + 悬停提示；
- * 底部输入区直接融入底栏，告别框套框。
+ * 沙包 AI 对话面板（G 键打开）：对齐 Telegram Desktop × Numen 双栏布局与 12×12 pixelarticons 图标。
  */
 public final class CompanionChatScreen extends Screen {
 
@@ -83,7 +79,7 @@ public final class CompanionChatScreen extends Screen {
         panelH = Math.min(256, Math.max(204, this.height - 22));
         panelX = (this.width - panelW) / 2;
         panelY = (this.height - panelH) / 2;
-        railW = panelW >= 336 ? 124 : 0;
+        railW = panelW >= 336 ? 126 : 0;
         chatX = panelX + railW;
         chatW = panelW - railW;
 
@@ -168,7 +164,6 @@ public final class CompanionChatScreen extends Screen {
 
         this.renderBackground(ctx, mouseX, mouseY, delta);
 
-        // 140ms 开屏微浮起动效（仅视觉偏移）
         float prog = Math.min(1.0F, (System.currentTimeMillis() - openedAtMs) / (float) OPEN_MS);
         float ease = 1.0F - (float) Math.pow(1.0F - prog, 3.0);
         int dy = Math.round(6.0F * (1.0F - ease));
@@ -176,23 +171,19 @@ public final class CompanionChatScreen extends Screen {
         ctx.getMatrices().push();
         ctx.getMatrices().translate(0, dy, 0);
 
-        // 外轮廓（单层 1px 深分隔线，绝不刺眼）
         ShabaoUiStyle.box(ctx, panelX, panelY, panelW, panelH, th.ground(), th.outerBorder());
 
         String companionName = ModConfig.get().companionName;
         if (companionName == null || companionName.isBlank()) companionName = "沙包";
         List<CompanionUiState.Bubble> bubbles = CompanionUiState.snapshotBubbles();
 
-        // 左栏：Telegram 同伴列表 + 快捷命令
         if (railW > 0) {
             renderSidebar(ctx, th, mouseX, mouseY, companionName, bubbles);
             ShabaoUiStyle.vline(ctx, panelX + railW, panelY + 1, panelH - 2, th.divider());
         }
 
-        // 右栏顶栏
         renderChatHeader(ctx, th, mouseX, mouseY, companionName);
 
-        // 右侧计算视口与内联确认条
         int confirmH = CompanionUiState.hasPendingConfirm() ? 36 : 0;
         listY = panelY + ShabaoUiStyle.HEADER_H + 1;
         listBottom = composerY - confirmH - 1;
@@ -212,7 +203,6 @@ public final class CompanionChatScreen extends Screen {
 
         ctx.getMatrices().pop();
 
-        // 悬停提示
         for (ShabaoUiStyle.ActionZone zone : clickZones) {
             if (zone.tooltip() != null && zone.rect().contains(mouseX, mouseY)) {
                 ctx.drawTooltip(this.textRenderer, Text.literal(zone.tooltip()), mouseX, mouseY);
@@ -228,18 +218,16 @@ public final class CompanionChatScreen extends Screen {
 
         ctx.fill(sx, panelY + 1, sx + sw, panelY + panelH - 1, th.band());
 
-        // 顶栏（与右栏等高 28px）
+        // 左栏顶条
         ctx.drawText(this.textRenderer, "沙包 AI", sx + 9, panelY + 10, th.text(), false);
-
-        // 日夜主题切换像素图标（GHOST 无边框）
-        ShabaoUiStyle.Rect themeRect = ShabaoUiStyle.drawGhostIcon(ctx,
+        ShabaoUiStyle.Rect themeRect = ShabaoUiStyle.drawGhostSprite(ctx,
                 sx + sw - 22, panelY + 5, 18,
-                th.dark() ? ShabaoUiStyle.Icon.SUN : ShabaoUiStyle.Icon.MOON,
+                th.dark() ? ShabaoUiStyle.ICON_SUN : ShabaoUiStyle.ICON_MOON,
                 th.textDim(), th.accent(), th, mx, my);
         clickZones.add(new ShabaoUiStyle.ActionZone(themeRect, () -> ShabaoUiStyle.darkMode = !ShabaoUiStyle.darkMode,
-                th.dark() ? "切换为 Telegram 日间主题" : "切换为 Telegram 夜间主题"));
+                th.dark() ? "切换日间主题" : "切换夜间主题"));
 
-        // 选中同伴行（Telegram 整行饱和蓝色高亮，无边框线）
+        // 选中同伴槽（Telegram 饱和蓝色行）
         int slotY = panelY + ShabaoUiStyle.HEADER_H + 1;
         int slotH = 38;
         ctx.fill(sx, slotY, sx + sw, slotY + slotH, th.active());
@@ -252,30 +240,30 @@ public final class CompanionChatScreen extends Screen {
         int nameMaxW = Math.max(20, sw - 44 - timeW);
         ctx.drawText(this.textRenderer, ellipsize(companionName, nameMaxW), nameX, slotY + 7, th.onActive(), false);
         if (!lastTime.isEmpty()) {
-            ctx.drawText(this.textRenderer, lastTime, sx + sw - timeW - 7, slotY + 7,
-                    th.dark() ? 0xCCD5E6F5 : 0xDDF0F8FF, false);
+            ctx.drawText(this.textRenderer, lastTime, sx + sw - timeW - 7, slotY + 7, 0xDDF0F8FF, false);
         }
 
         String preview = bubbles.isEmpty()
                 ? "等待对话…"
                 : bubbles.get(bubbles.size() - 1).text().replace('\n', ' ');
-        ctx.drawText(this.textRenderer, ellipsize(preview, sw - 44), nameX, slotY + 20,
-                th.dark() ? 0xFFD4E6FA : 0xFFF2F9FF, false);
+        ctx.drawText(this.textRenderer, ellipsize(preview, sw - 44), nameX, slotY + 20, 0xFFF2F9FF, false);
 
-        // 极简状态信息（纯文字层次，无方框）
-        int y = slotY + slotH + 8;
+        // 状态摘要（小图标 + 简洁文字）
+        int y = slotY + slotH + 9;
         String phase = CompanionUiState.getLivePhase();
         int pCol = ShabaoUiStyle.phaseColor(th, phase);
-        ctx.fill(sx + 9, y + 3, sx + 12, y + 6, pCol);
+        ShabaoUiStyle.drawSprite(ctx, ShabaoUiStyle.ICON_ROBOT, sx + 8, y - 1, 10, pCol);
         String pLabel = ShabaoUiStyle.phaseLabel(phase, CompanionUiState.getLiveTitle(), CompanionUiState.getLiveDurationMs());
-        ctx.drawText(this.textRenderer, ellipsize(pLabel, sw - 22), sx + 16, y, th.textDim(), false);
-        y += 12;
+        ctx.drawText(this.textRenderer, ellipsize(pLabel, sw - 26), sx + 22, y, th.textDim(), false);
+        y += 14;
 
         int mcpCount = McpClientManager.get().toolCount();
+        ShabaoUiStyle.drawSprite(ctx, ShabaoUiStyle.ICON_PLUG, sx + 8, y - 1, 10,
+                mcpCount > 0 ? th.accent() : th.faint());
         String mcpTxt = mcpCount > 0 ? ("MCP · " + mcpCount + " 工具") : "本地能力就绪";
-        ctx.drawText(this.textRenderer, ellipsize(mcpTxt, sw - 18), sx + 9, y,
+        ctx.drawText(this.textRenderer, ellipsize(mcpTxt, sw - 26), sx + 22, y,
                 mcpCount > 0 ? th.accent() : th.faint(), false);
-        y += 14;
+        y += 15;
 
         ShabaoUiStyle.hline(ctx, sx + 8, y, sw - 16, th.divider());
         y += 8;
@@ -291,7 +279,9 @@ public final class CompanionChatScreen extends Screen {
             if (hovered) {
                 ctx.fill(sx, y, sx + sw, y + 17, th.hoverWash());
             }
-            ctx.drawText(this.textRenderer, label, sx + 12, y + 4, hovered ? th.text() : th.textDim(), false);
+            ShabaoUiStyle.drawSprite(ctx, ShabaoUiStyle.ICON_MESSAGE, sx + 9, y + 3, 10,
+                    hovered ? th.accent() : th.faint());
+            ctx.drawText(this.textRenderer, label, sx + 23, y + 4, hovered ? th.text() : th.textDim(), false);
             clickZones.add(new ShabaoUiStyle.ActionZone(
                     new ShabaoUiStyle.Rect(sx, y, sw, 17),
                     () -> {
@@ -309,21 +299,20 @@ public final class CompanionChatScreen extends Screen {
         ctx.fill(hx, panelY + 1, hx + hw, panelY + ShabaoUiStyle.HEADER_H, th.band());
         ShabaoUiStyle.hline(ctx, hx, panelY + ShabaoUiStyle.HEADER_H, hw, th.divider());
 
-        // 右侧纯 GHOST 像素微图标（无底无框，仅悬停微亮）
         int btnSize = 18;
         int by = panelY + 5;
         int rx = chatX + chatW - 6;
 
         rx -= btnSize;
         clickZones.add(new ShabaoUiStyle.ActionZone(
-                ShabaoUiStyle.drawGhostIcon(ctx, rx, by, btnSize, ShabaoUiStyle.Icon.CLOSE,
+                ShabaoUiStyle.drawGhostClose(ctx, rx, by, btnSize,
                         th.textDim(), th.text(), th, mx, my),
                 this::close, "关闭对话窗 (Esc)"));
         rx -= 2;
 
         rx -= btnSize;
         clickZones.add(new ShabaoUiStyle.ActionZone(
-                ShabaoUiStyle.drawGhostIcon(ctx, rx, by, btnSize, ShabaoUiStyle.Icon.STOP,
+                ShabaoUiStyle.drawGhostSprite(ctx, rx, by, btnSize, ShabaoUiStyle.ICON_STOP,
                         th.danger(), 0xFFFF7A7A, th, mx, my),
                 () -> {
                     CompanionUiState.sendUserMessage("stop");
@@ -333,7 +322,7 @@ public final class CompanionChatScreen extends Screen {
 
         rx -= btnSize;
         clickZones.add(new ShabaoUiStyle.ActionZone(
-                ShabaoUiStyle.drawGhostIcon(ctx, rx, by, btnSize, ShabaoUiStyle.Icon.TRASH,
+                ShabaoUiStyle.drawGhostSprite(ctx, rx, by, btnSize, ShabaoUiStyle.ICON_DELETE,
                         th.textDim(), th.text(), th, mx, my),
                 () -> CompanionUiState.sendUserMessage("清空对话"), "清空对话历史"));
         rx -= 2;
@@ -341,12 +330,11 @@ public final class CompanionChatScreen extends Screen {
         boolean rOn = CompanionUiState.showReasoning;
         rx -= btnSize;
         clickZones.add(new ShabaoUiStyle.ActionZone(
-                ShabaoUiStyle.drawGhostIcon(ctx, rx, by, btnSize, ShabaoUiStyle.Icon.THOUGHT,
+                ShabaoUiStyle.drawGhostSprite(ctx, rx, by, btnSize, ShabaoUiStyle.ICON_CPU,
                         rOn ? th.accent() : th.faint(), th.accent(), th, mx, my),
                 () -> CompanionUiState.showReasoning = !CompanionUiState.showReasoning,
-                rOn ? "隐藏思考过程（当前显示）" : "显示思考过程（当前隐藏）"));
+                rOn ? "隐藏思考过程" : "显示思考过程"));
 
-        // 左侧头像 + 名称 + 柔和状态字
         ShabaoUiStyle.drawSkinHead(ctx, ShabaoUiStyle.companionSkin(), chatX + 9, panelY + 5, 18);
         int textLeft = chatX + 33;
         int maxTitleW = Math.max(30, rx - textLeft - 6);
@@ -360,7 +348,6 @@ public final class CompanionChatScreen extends Screen {
 
     private void renderChatMessages(DrawContext ctx, ShabaoUiStyle.Theme th,
                                     String companionName, List<CompanionUiState.Bubble> bubbles) {
-        // 先铺 Telegram 微点阵壁纸
         ShabaoUiStyle.drawWallpaper(ctx, chatX + 1, listY, chatW - 2, listH, th);
 
         int contentMaxW = Math.max(96, chatW - 68);
@@ -448,7 +435,6 @@ public final class CompanionChatScreen extends Screen {
 
         int cursorY = listY + 6 - scrollPx;
 
-        // 无边框居中服务胶囊
         int pillW = this.textRenderer.getWidth(datePill) + 14;
         int pillX = chatX + (chatW - pillW) / 2;
         ctx.fill(pillX, cursorY, pillX + pillW, cursorY + 13, th.serviceBg());
@@ -496,7 +482,6 @@ public final class CompanionChatScreen extends Screen {
                                 ShabaoUiStyle.AV_SIZE);
                     }
 
-                    // 无边框纯色 AI 气泡 + 平滑尾巴
                     ctx.fill(bubX, cursorY, bubX + blk.bubbleW, cursorY + blk.bubbleH, th.aiFill());
                     if (blk.firstInGroup) {
                         ShabaoUiStyle.drawBubbleTail(ctx, bubX, cursorY + blk.bubbleH, false, th.aiFill());
@@ -525,7 +510,6 @@ public final class CompanionChatScreen extends Screen {
                                 ShabaoUiStyle.AV_SIZE);
                     }
 
-                    // 无边框纯色玩家气泡 + 平滑尾巴
                     ctx.fill(bubX, cursorY, bubX + blk.bubbleW, cursorY + blk.bubbleH, th.ownFill());
                     if (blk.firstInGroup) {
                         ShabaoUiStyle.drawBubbleTail(ctx, bubX + blk.bubbleW, cursorY + blk.bubbleH, true, th.ownFill());
@@ -624,14 +608,13 @@ public final class CompanionChatScreen extends Screen {
             ctx.drawText(this.textRenderer, "写一条消息…", inputX, inputY, th.faint(), false);
         }
 
-        // 右侧无框纸飞机发送图标（或无字且忙碌时切换急停方块）
         String phase = CompanionUiState.getLivePhase();
         boolean busy = phase != null && !phase.isBlank() && !"idle".equals(phase);
         int sendX = chatX + chatW - 24;
         int sendY = composerY + 3;
         if (!hasText && busy) {
             clickZones.add(new ShabaoUiStyle.ActionZone(
-                    ShabaoUiStyle.drawGhostIcon(ctx, sendX, sendY, 18, ShabaoUiStyle.Icon.STOP,
+                    ShabaoUiStyle.drawGhostSprite(ctx, sendX, sendY, 18, ShabaoUiStyle.ICON_STOP,
                             th.danger(), 0xFFFF7A7A, th, mx, my),
                     () -> {
                         CompanionUiState.sendUserMessage("stop");
@@ -639,8 +622,8 @@ public final class CompanionChatScreen extends Screen {
                     }, "急停"));
         } else {
             clickZones.add(new ShabaoUiStyle.ActionZone(
-                    ShabaoUiStyle.drawGhostIcon(ctx, sendX, sendY, 18, ShabaoUiStyle.Icon.SEND,
-                            hasText ? th.accent() : th.faint(), th.accent(), th, mx, my),
+                    ShabaoUiStyle.drawGhostSprite(ctx, sendX, sendY, 18, ShabaoUiStyle.ICON_SEND,
+                            hasText ? th.cta() : th.faint(), th.accent(), th, mx, my),
                     this::sendCurrentInput, "发送消息 (Enter)"));
         }
     }

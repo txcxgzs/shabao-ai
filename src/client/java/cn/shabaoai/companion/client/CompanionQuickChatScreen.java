@@ -138,11 +138,11 @@ public final class CompanionQuickChatScreen extends Screen {
                     divX + 6, by + 8, th.faint(), false);
         }
 
-        expandRect = ShabaoUiStyle.drawGhostIcon(ctx, bx + BAR_W - 40, by + 3, 18,
-                ShabaoUiStyle.Icon.EXPAND, th.textDim(), th.accent(), th, mouseX, mouseY);
+        expandRect = ShabaoUiStyle.drawGhostSprite(ctx, bx + BAR_W - 40, by + 3, 18,
+                ShabaoUiStyle.ICON_MORE, th.textDim(), th.accent(), th, mouseX, mouseY);
         boolean hasText = input != null && !input.getText().isBlank();
-        sendRect = ShabaoUiStyle.drawGhostIcon(ctx, bx + BAR_W - 21, by + 3, 18,
-                ShabaoUiStyle.Icon.SEND, hasText ? th.accent() : th.faint(), th.accent(), th, mouseX, mouseY);
+        sendRect = ShabaoUiStyle.drawGhostSprite(ctx, bx + BAR_W - 21, by + 3, 18,
+                ShabaoUiStyle.ICON_SEND, hasText ? th.cta() : th.faint(), th.accent(), th, mouseX, mouseY);
 
         if (input != null) {
             input.render(ctx, mouseX, mouseY, delta);
