@@ -229,7 +229,8 @@ public final class AutotestRunner {
         long t0 = System.currentTimeMillis();
         ShabaoAiMod.askAgent(player, "请规划并建一个2x2小木棚");
         return CompletableFuture.supplyAsync(() -> {
-            sleepQuietly(180);
+            waitUntilBrainStarts(player, 2000);
+            sleepQuietly(120);
             ShabaoAiMod.askAgent(player, "补充：改用圆石材质");
             // 等待最多 20 秒直到空闲
             long end = System.currentTimeMillis() + 20_000;
@@ -238,7 +239,7 @@ public final class AutotestRunner {
                 if (c != null && !c.isBuilding() && !AgentRuntime.get().isBrainBusy(player.getUuid())) {
                     break;
                 }
-                sleepQuietly(250);
+                sleepQuietly(200);
             }
             sleepQuietly(300);
             boolean has400 = AgentLogger.getRecent().stream()
@@ -285,10 +286,12 @@ public final class AutotestRunner {
             return CompletableFuture.supplyAsync(() -> {
                 sleepQuietly(400);
                 ShabaoAiMod.askAgent(player, "你现在在哪");
+                waitUntilBrainStarts(player, 1500);
                 long end = System.currentTimeMillis() + 15_000;
                 while (System.currentTimeMillis() < end && AgentRuntime.get().isBrainBusy(player.getUuid())) {
-                    sleepQuietly(200);
+                    sleepQuietly(150);
                 }
+                sleepQuietly(150);
                 boolean has400 = AgentLogger.getRecent().stream()
                         .anyMatch(e -> "ERROR".equals(e.type()) && e.content() != null && e.content().contains("400"));
                 boolean ok = flags[0] && !has400;
@@ -310,11 +313,12 @@ public final class AutotestRunner {
         }
         ShabaoAiMod.askAgent(player, "请用MCP工具查询一下沙包设定");
         return CompletableFuture.supplyAsync(() -> {
+            waitUntilBrainStarts(player, 2000);
             long end = System.currentTimeMillis() + 15_000;
             while (System.currentTimeMillis() < end && AgentRuntime.get().isBrainBusy(player.getUuid())) {
-                sleepQuietly(200);
+                sleepQuietly(150);
             }
-            sleepQuietly(250);
+            sleepQuietly(300);
             boolean called = AgentLogger.getRecent().stream()
                     .anyMatch(e -> e.content() != null && e.content().contains("mcp_"));
             boolean hasError = AgentLogger.getRecent().stream()
@@ -323,6 +327,13 @@ public final class AutotestRunner {
             return caseResult("mcp_discovery_and_call", called && !hasError, ms,
                     "tools=" + mcp.toolCount() + " mcpCalled=" + called + " has400=" + hasError);
         });
+    }
+
+    private static void waitUntilBrainStarts(ServerPlayerEntity player, long maxWaitMs) {
+        long deadline = System.currentTimeMillis() + maxWaitMs;
+        while (System.currentTimeMillis() < deadline && !AgentRuntime.get().isBrainBusy(player.getUuid())) {
+            sleepQuietly(40);
+        }
     }
 
     private static int countNonAirAround(ServerWorld world, BlockPos center) {

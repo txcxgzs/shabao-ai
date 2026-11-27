@@ -207,10 +207,10 @@ def start_mock_llm_server(stats: MockStats):
                         stats.sse_aborted = True
                 return
 
-            # Case B: 测试 STEER（首步先延迟 0.6s 再返回 scan，让中途插话切实撞进进行中的多步循环）
+            # Case B: 测试 STEER（首步先延迟 0.7s 再返回 scan，让中途插话切实撞进进行中的多步循环）
             if "小木棚" in combined_user:
-                if not has_tool_result_this_turn:
-                    time.sleep(0.6)
+                if not has_tool_result_this_turn and "[中途补充/纠偏]" not in combined_user:
+                    time.sleep(0.7)
                     tool_calls = [{
                         "id": "call_mock_scan_1",
                         "type": "function",
@@ -247,8 +247,8 @@ def start_mock_llm_server(stats: MockStats):
                     self._reply(stream, "", [{
                         "id": "call_mock_mcp_done",
                         "type": "function",
-                        "function": {"name": "finish", "arguments": json.dumps({"reply": "已查到沙包MCP知识库并完成调用。"}, ensure_ascii=False)},
-                    }])
+                        "function": {"name": "finish", "arguments": json.dumps({"reply": "已通过 MCP 工具检索沙包设定并完成调用！随时准备帮你建造或探路。"}, ensure_ascii=False)},
+                    }], reasoning="已读取 mcp_demo_lookup_lore 返回的知识库摘要，整理后简洁答复主人。")
                 return
 
             # Case D: 普通问答 / 重置后测试
@@ -259,12 +259,15 @@ def start_mock_llm_server(stats: MockStats):
             }]
             self._reply(stream, "", tool_calls)
 
-        def _reply(self, stream: bool, content: str, tool_calls: list):
+        def _reply(self, stream: bool, content: str, tool_calls: list, reasoning: str = ""):
             if not stream:
+                msg_obj = {"role": "assistant", "content": content, "tool_calls": tool_calls}
+                if reasoning:
+                    msg_obj["reasoning_content"] = reasoning
                 body = {
                     "id": "chatcmpl-mock",
                     "object": "chat.completion",
-                    "choices": [{"index": 0, "message": {"role": "assistant", "content": content, "tool_calls": tool_calls}, "finish_reason": "tool_calls"}],
+                    "choices": [{"index": 0, "message": msg_obj, "finish_reason": "tool_calls"}],
                     "usage": {"prompt_tokens": 350, "completion_tokens": 30, "total_tokens": 380},
                 }
                 raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -278,6 +281,10 @@ def start_mock_llm_server(stats: MockStats):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.end_headers()
+            if reasoning:
+                chunk_r = {"id": "chatcmpl-mock", "object": "chat.completion.chunk",
+                           "choices": [{"index": 0, "delta": {"reasoning_content": reasoning}, "finish_reason": None}]}
+                self.wfile.write(f"data: {json.dumps(chunk_r, ensure_ascii=False)}\n\n".encode("utf-8"))
             tc_deltas = []
             for idx, tc in enumerate(tool_calls):
                 tc_deltas.append({

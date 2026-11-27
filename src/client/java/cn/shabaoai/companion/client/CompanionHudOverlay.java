@@ -5,71 +5,106 @@
  * it under the terms of the GNU Affero General Public License as published by
  * the Free Software Foundation, either version 3 of the License, or
  * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
 package cn.shabaoai.companion.client;
 
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.font.TextRenderer;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.render.RenderTickCounter;
 
 /**
- * 轻量游戏内 HUD 浮层：
- * <ul>
- *   <li>AI 思考/生成期间在左上角显示紧凑状态胶囊，彻底告别旧版把原版聊天栏刷屏顶飞的弊病；</li>
- *   <li>出现确认请求时在快捷栏上方弹出带倒计时的 {@code [Y] 同意 / [N] 拒绝} 卡片。</li>
- * </ul>
+ * 屏幕 HUD 悬浮胶囊：
+ * 1) 左上角精简陪伴状态胶囊（带同伴头像 + 2px 强调条，打开对话窗时自动隐去）；
+ * 2) 底部快捷栏上方的高对比度危险动作确认卡（按 Y 同意 / N 拒绝）。
  */
 public final class CompanionHudOverlay {
 
     private CompanionHudOverlay() {}
 
     public static void render(DrawContext ctx, RenderTickCounter tickCounter) {
-        MinecraftClient client = MinecraftClient.getInstance();
-        if (client == null || client.options.hudHidden || client.currentScreen != null) return;
-        if (client.player == null) return;
+        MinecraftClient mc = MinecraftClient.getInstance();
+        if (mc == null || mc.player == null || mc.options.hudHidden) return;
+        if (mc.currentScreen instanceof CompanionChatScreen) return;
 
-        int sw = client.getWindow().getScaledWidth();
-        int sh = client.getWindow().getScaledHeight();
+        TextRenderer tr = mc.textRenderer;
+        int sw = mc.getWindow().getScaledWidth();
+        int sh = mc.getWindow().getScaledHeight();
 
-        // 1. 左上角 AI 实时思考/生成状态胶囊
+        // 1. 左上角状态胶囊（仅在 AI 思考/回复/执行工具时弹出）
         String phase = CompanionUiState.getLivePhase();
-        if (phase != null && !phase.isBlank()) {
-            String label = switch (phase) {
-                case "thinking" -> "§d💭 沙包思考中 (" + CompanionUiState.getLiveTitle() + ")";
-                case "streaming" -> "§a✎ 沙包组织回复 (" + CompanionUiState.getLiveTitle() + ")";
-                default -> "§e● " + phase;
-            };
-            String hint = " §8| §7按 G 打开对话";
-            String line = label + hint;
-            int w = client.textRenderer.getWidth(line) + 12;
-            drawBox(ctx, 8, 8, w, 18, 0xCC0F141E, 0xFF475569);
-            ctx.drawTextWithShadow(client.textRenderer, line, 14, 13, 0xFFFFFF);
+        if (phase != null && !phase.isBlank() && !"idle".equals(phase)) {
+            String label = ShabaoUiStyle.phaseLabel(
+                    phase, CompanionUiState.getLiveTitle(), CompanionUiState.getLiveDurationMs());
+            String preview = CompanionUiState.getLivePreview();
+            boolean hasSub = preview != null && !preview.isBlank();
+
+            int textW = tr.getWidth(label);
+            if (hasSub) {
+                preview = trimPreview(tr, preview, 160);
+                textW = Math.max(textW, tr.getWidth(preview));
+            }
+            int boxW = Math.min(210, Math.max(96, 28 + textW));
+            int boxH = hasSub ? 30 : 20;
+            int bx = 8;
+            int by = 8;
+            int accent = ShabaoUiStyle.phaseColor(phase);
+
+            ShabaoUiStyle.box(ctx, bx, by, boxW, boxH, ShabaoUiStyle.PANEL_BG, ShabaoUiStyle.BORDER_OUTER);
+            ctx.fill(bx + 1, by + 1, bx + 3, by + boxH - 1, accent);
+            ShabaoUiStyle.drawSkinHead(ctx, ShabaoUiStyle.companionSkin(), bx + 6, by + (boxH - 12) / 2, 12, ShabaoUiStyle.BORDER_SUBTLE);
+
+            ctx.drawText(tr, label, bx + 22, by + (hasSub ? 5 : 6), accent, false);
+            if (hasSub) {
+                ctx.drawText(tr, preview, bx + 22, by + 17, ShabaoUiStyle.TEXT_SECONDARY, false);
+            }
         }
 
-        // 2. 底部快捷栏上方确认卡片（[Y] 同意 / [N] 拒绝）
+        // 2. 危险操作 [Y/N] 确认卡片（快捷栏正上方居中）
         if (CompanionUiState.hasPendingConfirm()) {
-            String prompt = CompanionUiState.getConfirmPrompt();
-            if (prompt != null && prompt.length() > 46) prompt = prompt.substring(0, 46) + "…";
-            String line1 = "§e⚠ " + CompanionUiState.getConfirmTitle() + "请求确认：§f" + (prompt == null ? "" : prompt);
-            String line2 = "§a[Y] 同意执行   §c[N] 拒绝取消";
-            int boxW = Math.max(220, Math.max(client.textRenderer.getWidth(line1), client.textRenderer.getWidth(line2)) + 20);
-            int boxH = 38;
-            int x = (sw - boxW) / 2;
-            int y = sh - 96;
-            drawBox(ctx, x, y, boxW, boxH, 0xDE1B150A, 0xFFE69F00);
-            ctx.drawTextWithShadow(client.textRenderer, line1, x + 10, y + 6, 0xFFFFFF);
-            ctx.drawTextWithShadow(client.textRenderer, line2, x + 10, y + 19, 0xFFFFFF);
-            int progW = (int) ((boxW - 4) * CompanionUiState.getConfirmProgress());
-            ctx.fill(x + 2, y + boxH - 4, x + 2 + progW, y + boxH - 2, 0xFFE69F00);
+            String title = CompanionUiState.getConfirmTitle();
+            String prompt = trimPreview(tr, CompanionUiState.getConfirmPrompt(), 220);
+            int cardW = Math.max(210, Math.min(280, Math.max(tr.getWidth(title), tr.getWidth(prompt)) + 24));
+            int cardH = 44;
+            int cx = (sw - cardW) / 2;
+            int cy = sh - 68 - cardH;
+
+            ShabaoUiStyle.box(ctx, cx, cy, cardW, cardH, ShabaoUiStyle.PANEL_BG, ShabaoUiStyle.WARNING);
+            ctx.fill(cx + 1, cy + 1, cx + 3, cy + cardH - 1, ShabaoUiStyle.WARNING);
+
+            ctx.drawText(tr, "⚠ " + title, cx + 7, cy + 5, ShabaoUiStyle.WARNING, false);
+            ctx.drawText(tr, prompt, cx + 7, cy + 16, ShabaoUiStyle.TEXT_PRIMARY, false);
+
+            // 按键提示徽章
+            int ky = cy + 28;
+            ShabaoUiStyle.drawFlatButton(ctx, tr, cx + 7, ky, 44, 12, "Y 同意", -1, -1,
+                    ShabaoUiStyle.SUCCESS_SOFT, ShabaoUiStyle.SUCCESS_SOFT,
+                    ShabaoUiStyle.SUCCESS, ShabaoUiStyle.SUCCESS, 0xFFA6F2B0);
+            ShabaoUiStyle.drawFlatButton(ctx, tr, cx + 56, ky, 44, 12, "N 拒绝", -1, -1,
+                    ShabaoUiStyle.DANGER_SOFT, ShabaoUiStyle.DANGER_SOFT,
+                    ShabaoUiStyle.DANGER, ShabaoUiStyle.DANGER, 0xFFFFB2AD);
+
+            float prog = CompanionUiState.getConfirmProgress();
+            int barW = Math.max(0, Math.round((cardW - 2) * prog));
+            if (barW > 0) {
+                ctx.fill(cx + 1, cy + cardH - 2, cx + 1 + barW, cy + cardH - 1, ShabaoUiStyle.WARNING);
+            }
         }
     }
 
-    private static void drawBox(DrawContext ctx, int x, int y, int w, int h, int bg, int border) {
-        ctx.fill(x, y, x + w, y + h, bg);
-        ctx.fill(x, y, x + w, y + 1, border);
-        ctx.fill(x, y + h - 1, x + w, y + h, border);
-        ctx.fill(x, y, x + 1, y + h, border);
-        ctx.fill(x + w - 1, y, x + w, y + h, border);
+    private static String trimPreview(TextRenderer tr, String s, int maxW) {
+        if (s == null) return "";
+        String clean = s.replace('\n', ' ').trim();
+        if (tr.getWidth(clean) <= maxW) return clean;
+        return tr.trimToWidth(clean, Math.max(10, maxW - tr.getWidth("…"))) + "…";
     }
 }
