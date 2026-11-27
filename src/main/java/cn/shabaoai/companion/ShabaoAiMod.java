@@ -145,10 +145,13 @@ public final class ShabaoAiMod implements ModInitializer {
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
             ServerPlayerEntity player = handler.getPlayer();
             server.execute(() -> {
-                if (player.isRemoved() || CompanionManager.exists(player.getUuid())) return;
-                String name = ModConfig.get().companionName;
-                CompanionManager.getOrCreate(player, name);
-                CompanionManager.sendMessage(player, "我来啦！直接在聊天框跟我说话就行。");
+                if (player.isRemoved()) return;
+                if (!CompanionManager.exists(player.getUuid())) {
+                    String name = ModConfig.get().companionName;
+                    CompanionManager.getOrCreate(player, name);
+                    CompanionManager.sendMessage(player, "我来啦！直接在聊天框跟我说话就行。");
+                }
+                cn.shabaoai.companion.ai.AutotestRunner.maybeScheduleAutoRun(player);
             });
         });
 
@@ -176,6 +179,10 @@ public final class ShabaoAiMod implements ModInitializer {
                 .then(literal("memory").executes(c -> { showMemory(c.getSource().getPlayerOrThrow()); return 1; })
                         .then(literal("clear").executes(c -> { cn.shabaoai.companion.ai.BuildMemory.clear(c.getSource().getPlayerOrThrow().getUuid()); c.getSource().sendFeedback(() -> Text.literal("建筑记忆已清空"), false); return 1; })))
                 .then(literal("stream").executes(c -> { toggleStream(c.getSource()); return 1; }))
+                .then(literal("autotest").requires(s -> s.hasPermissionLevel(2)).executes(c -> {
+                    cn.shabaoai.companion.ai.AutotestRunner.runSuite(c.getSource().getPlayerOrThrow(), false);
+                    return 1;
+                }))
         ));
     }
 

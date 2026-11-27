@@ -774,6 +774,13 @@ public final class AgentExecutor {
             activeForegroundSessions.remove(player.getUuid(), state);
             AgentRuntime.get().unbindCancelToken(player.getUuid(), cancelToken);
             CompanionManager.setBuilding(player.getUuid(), false);
+            boolean wasCancelled = cancelToken.isCancelled()
+                    || (stillValid != null && !stillValid.getAsBoolean())
+                    || isCancellationError(error);
+            if (wasCancelled) {
+                AgentLogger.logInfo("Agent 请求已因急停取消: 玩家=" + player.getName().getString());
+                return;
+            }
             if (error != null) {
                 AgentLogger.logError(0, "Agent 异常: " + error.getMessage());
                 // 【修B】请求失败（schema 400 等配置 bug）必须大声报给玩家，
@@ -956,6 +963,13 @@ public final class AgentExecutor {
 
     private static boolean isResetCommand(String s) {
         return s.equals("清空对话") || s.equals("/清空对话") || s.equals("忘记我们之前说的");
+    }
+
+    private static boolean isCancellationError(Throwable error) {
+        for (Throwable cur = error; cur != null; cur = cur.getCause()) {
+            if (cur instanceof java.util.concurrent.CancellationException) return true;
+        }
+        return false;
     }
 
     private static String formatTimestampedPlayerMessage(ServerPlayerEntity player, String text) {
@@ -2537,20 +2551,17 @@ public final class AgentExecutor {
                                      : "当前已记录 " + t[3] + " 个楼层（1~" + t[3] + "楼）。"));
             }
             BlockPos target = new BlockPos(t[0], t[1], t[2]);
-            return runOnMainThread(player, () ->
-                    companion.navigateTo(target.getX() + 0.5, target.getY(), target.getZ() + 0.5))
-                    .thenCompose(pathFound -> {
-                        if (!pathFound) {
-                            // 寻路失败：可能超 48 格 / 目标在实心方块里 / 只有梯子没有楼梯
-                            return CompletableFuture.completedFuture("寻路失败：找不到通往 " + t[0] + "," + t[1]
-                                    + "," + t[2] + " 的路径（可能超过 48 格 / 目标在实心方块里 / 只有梯子没有楼梯——沙包不会爬梯子）。"
-                                    + (action.floor != null
-                                        ? "可用 build_plan 修一座 shape:stairwell 楼梯再试。"
-                                        : ""));
-                        }
-                        // 【P0-V6 修W】同步轮询：到达 / 卡住 / 8s 超时，返回确定结果
-                        return pollWalkUntilSettled(player, companion, target, action.floor != null, state);
-                    });
+            // 使用融合版 3D Weighted A* 驱动：突破 48 格限制，支持开门、爬梯、跨沟、以及赶路免费临时搭桥
+            java.util.function.BooleanSupplier validCheck = () ->
+                    (state.stillValid() == null || state.stillValid().getAsBoolean())
+                            && (state.cancelToken() == null || !state.cancelToken().isCancelled());
+            return runOnMainThread(player, () -> cn.shabaoai.companion.ai.nav.VoxelPathDriver.walkTo(
+                    player.getServerWorld(),
+                    companion,
+                    target,
+                    cn.shabaoai.companion.ai.nav.NavOptions.travelDefaults(),
+                    validCheck))
+                    .thenCompose(f -> f);
         });
     }
 

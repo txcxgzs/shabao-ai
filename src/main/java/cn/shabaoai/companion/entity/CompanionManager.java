@@ -195,6 +195,9 @@ public final class CompanionManager {
         CompanionEntity companion = COMPANIONS.get(ownerUuid);
         if (companion != null && !companion.isRemoved()) {
             companion.setFollowEnabled(enabled);
+            if (!enabled) {
+                cn.shabaoai.companion.ai.nav.VoxelPathDriver.cancel(companion, "（已急停，停止跟随）");
+            }
         }
     }
 

@@ -25,7 +25,11 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.util.InputUtil;
+import net.minecraft.client.util.ScreenshotRecorder;
 import org.lwjgl.glfw.GLFW;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 /**
  * 客户端初始化。
@@ -39,6 +43,8 @@ public final class ShabaoAiClient implements ClientModInitializer {
     private final VoiceController voice = new VoiceController();
     private boolean held;
     private boolean suppressUntilRelease;
+    private boolean autotestScreenshotTaken;
+    private long autotestExitAtMs;
 
     @Override
     public void onInitializeClient() {
@@ -61,9 +67,33 @@ public final class ShabaoAiClient implements ClientModInitializer {
             }
             if (!now) suppressUntilRelease = false;
             held = now;
+
+            if (Boolean.getBoolean("shabaoai.autotest")) {
+                handleAutotestClientTick(client);
+            }
         });
         // 收到 AI 回复时播放 TTS
         ClientPlayNetworking.registerGlobalReceiver(cn.shabaoai.companion.net.AiReplyPayload.ID,
                 (payload, context) -> voice.speak(context.client(), payload.text()));
+    }
+
+    private void handleAutotestClientTick(net.minecraft.client.MinecraftClient client) {
+        Path flag = Path.of("logs", "shabao-ai-autotest-done.flag");
+        if (!autotestScreenshotTaken && Files.exists(flag)) {
+            autotestScreenshotTaken = true;
+            try {
+                ScreenshotRecorder.saveScreenshot(
+                        client.runDirectory,
+                        "autotest-final.png",
+                        client.getFramebuffer(),
+                        msg -> {}
+                );
+            } catch (Exception ignored) {}
+            autotestExitAtMs = System.currentTimeMillis() + 1200;
+        }
+        if (autotestExitAtMs > 0 && System.currentTimeMillis() >= autotestExitAtMs) {
+            autotestExitAtMs = Long.MAX_VALUE;
+            client.scheduleStop();
+        }
     }
 }

@@ -41,12 +41,10 @@
   床头床尾各占一格。不要写 part= 或写两个床方块。
 - place —— 放置一批方块（精细部件）。args:{"blocks":[...]}
 - walk —— 走向某处。坐标模式 {"x","y","z"} 或楼层模式 {"floor":2}。
-  【同步到达】walk 会等到到达/卡住/8s 超时，返回确定的"已到 (x,y,z)"或"卡在 (x,y,z)"，直接信结果。
+  【同步到达】基于 3D A* 自动处理推木门、爬梯子、跳 1~2 格小沟、突破 48 格分段赶路，并在无路时免费搭木板桥通过；返回“已到…”或卡点坐标，直接信结果。
   带路场景：walk + finish 同回复即可；不要用 tp（打断玩家）除非玩家明说"传送我"。
-  同一目标最多 walk 2 次，还不到就说明没通路，用 build_plan 修 shape:stairwell。
-  【寻路限制】你只会走楼梯，不会爬梯子；楼层间只有 ladder 时 walk 会失败。
-  【不要拿 walk 验收楼梯】建完楼梯直接 finish，不要 walk 爬上去验证——
-  楼梯由框架生成自带朝向/净空/支撑校验，walk 验证只会浪费步数。
+  同一目标最多 walk 2 次，还不到再考虑用 build_plan 修通路或如实说明卡点。
+  【不要拿 walk 验收楼梯】建完楼梯直接 finish，不要 walk 爬上去验证。
 - command —— 执行 MC 指令。args:{"cmd":"give @s diamond 64"}（不带/）。
   常用：give/time set/weather/tp/gamemode/effect give/kill @e[type=zombie,distance=..40]。
   一次只清一种怪物；命令不支持 && / || / ; 连接。放方块一律用 place/build_plan，禁用 setblock、/fill 指令。

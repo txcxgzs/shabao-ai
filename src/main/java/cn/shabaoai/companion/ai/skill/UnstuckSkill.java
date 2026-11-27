@@ -157,6 +157,16 @@ public final class UnstuckSkill implements SkillManager.Skill {
         double tx = c.getX() - Math.sin(rad) * 2.0;
         double tz = c.getZ() + Math.cos(rad) * 2.0;
 
+        // 第 2 次脱困升级调用轻量 A*（允许开门、爬梯子、1~2 格跳沟，日常跟随禁止搭桥以免破坏地形）
+        if (t.attempts == 2 && !cn.shabaoai.companion.ai.nav.VoxelPathDriver.isActive(c)) {
+            cn.shabaoai.companion.ai.nav.VoxelPathDriver.walkTo(
+                    world, c, p.getBlockPos(),
+                    cn.shabaoai.companion.ai.nav.NavOptions.followDefaults(),
+                    () -> CompanionManager.isFollowEnabled(player));
+            AgentLogger.logInfo("物理脱困升级为 A* 绕障追踪主人: 玩家=" + player);
+            return;
+        }
+
         c.getNavigation().stop();
         c.getMoveControl().moveTo(tx, c.getY(), tz, 1.1);
         c.getJumpControl().setActive();

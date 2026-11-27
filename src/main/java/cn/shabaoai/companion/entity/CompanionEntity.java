@@ -104,6 +104,9 @@ public class CompanionEntity extends MobEntity {
         if (!getWorld().isClient && age % 20 == 0) {
             CompanionManager.syncConfiguredName(this);
         }
+        if (!getWorld().isClient) {
+            cn.shabaoai.companion.ai.nav.VoxelPathDriver.tick(this);
+        }
     }
 
     @Override
@@ -263,8 +266,9 @@ public class CompanionEntity extends MobEntity {
 
         @Override
         public boolean canStart() {
-            // 建造中不跟随 / 跟随总开关已关（玩家说"别跟了"）不跟随
-            if (companion.building || !companion.followEnabled) return false;
+            // A* 主动驱动途中 / 建造中不跟随 / 跟随总开关已关（玩家说"别跟了"）不跟随
+            if (cn.shabaoai.companion.ai.nav.VoxelPathDriver.isActive(companion)
+                    || companion.building || !companion.followEnabled) return false;
             PlayerEntity owner = getOwner();
             if (owner == null || !owner.isAlive()) return false;
             // 距离够远才启动跟随
@@ -273,8 +277,9 @@ public class CompanionEntity extends MobEntity {
 
         @Override
         public boolean shouldContinue() {
-            // 建造中不跟随 / 跟随总开关已关（急停后本 tick 立即退出并停止寻路）
-            if (companion.building || !companion.followEnabled) return false;
+            // A* 主动驱动途中 / 建造中不跟随 / 跟随总开关已关（急停后本 tick 立即退出并停止寻路）
+            if (cn.shabaoai.companion.ai.nav.VoxelPathDriver.isActive(companion)
+                    || companion.building || !companion.followEnabled) return false;
             PlayerEntity owner = getOwner();
             if (owner == null || !owner.isAlive()) return false;
             // 【W-6】去掉 followRange 上界：原 dist<=followRange 在 >32 格时返回 false，

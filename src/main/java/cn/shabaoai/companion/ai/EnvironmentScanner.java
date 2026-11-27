@@ -92,6 +92,12 @@ public final class EnvironmentScanner {
         p.addProperty("game_mode", player.interactionManager.getGameMode().getName());
         o.add("player", p);
 
+        // 玩家当前准星凝视目标（12 格内方块或实体，消除“看这个/拆前面那个”的模糊猜测）
+        JsonObject lookTarget = detectLookTarget(world, player);
+        if (lookTarget != null) {
+            o.add("look_target", lookTarget);
+        }
+
         // 附近实体（最多 10 种，按距离排序）
         o.add("nearby_entities", nearbyEntities(world, player, 24));
 
@@ -434,6 +440,29 @@ public final class EnvironmentScanner {
 
     private static boolean isWaterBlock(BlockState s) {
         return s.getFluidState().isIn(FluidTags.WATER) || s.isOf(Blocks.WATER);
+    }
+
+    /** 玩家准星 12 格射线探测：返回正在看的方块坐标与 ID（含距离） */
+    private static JsonObject detectLookTarget(ServerWorld world, ServerPlayerEntity player) {
+        try {
+            net.minecraft.util.hit.HitResult hit = player.raycast(12.0, 0.0F, false);
+            if (hit instanceof net.minecraft.util.hit.BlockHitResult bhr
+                    && hit.getType() == net.minecraft.util.hit.HitResult.Type.BLOCK) {
+                BlockPos pos = bhr.getBlockPos();
+                BlockState st = world.getBlockState(pos);
+                JsonObject lt = new JsonObject();
+                lt.addProperty("type", "block");
+                lt.addProperty("x", pos.getX());
+                lt.addProperty("y", pos.getY());
+                lt.addProperty("z", pos.getZ());
+                lt.addProperty("face", bhr.getSide().asString());
+                lt.addProperty("block", BlockCodec.idOf(st));
+                lt.addProperty("distance", Math.round(Math.sqrt(player.squaredDistanceTo(
+                        pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5)) * 10.0) / 10.0);
+                return lt;
+            }
+        } catch (Exception ignored) {}
+        return null;
     }
 
     // ===== 辅助方法 =====
