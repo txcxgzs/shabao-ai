@@ -37,7 +37,7 @@ public final class ModConfig {
      * 当前 v8：新增 JAR 内置皮肤库选择；v7：新增本地自定义角色皮肤；v6：规范化可自定义的 AI 角色名。
      * v3：useToolCalling 原生 tool calling；v2：修复 thinkingMode=true 导致 DeepSeek-V4-Flash 不输出 content。
      */
-    private static final int CURRENT_CONFIG_VERSION = 8;
+    private static final int CURRENT_CONFIG_VERSION = 9;
     public static final String DEFAULT_COMPANION_NAME = "沙包";
     public static final String CORE_IDENTITY = "shabao";
     public static final String CREATOR_IDENTITY = "txcxgzs(ban)";
@@ -68,8 +68,12 @@ public final class ModConfig {
     public int agentScanRadius = 32;    // scan 最大扫描半径（32格支持大范围扫描）
     public boolean confirmOverwriteOnly = true; // true=只在地形覆盖/破坏现有方块时确认；false=所有危险动作都确认
     public boolean thinkingMode = false;  // DeepSeek V4 深度思考模式：Flash 模型思考完不输出 content，默认关闭
-    /** 流式输出开关：开启后 ActionBar 实时显示 LLM 生成进度（字符数+耗时+内容预览）。默认开启。 */
+    /** 流式输出开关：开启后将生成进度同步给 HUD/对话窗（不再刷爆原版聊天框）。默认开启。 */
     public boolean streamOutput = true;
+    /** 是否把“思考中/生成中”过程行继续刷进左下角原版聊天框；默认 false 保持公屏干净。 */
+    public boolean chatProgressInChatBox = false;
+    /** 外部 MCP (Model Context Protocol) 服务列表，支持 stdio 与 Streamable HTTP。 */
+    public java.util.List<McpServer> mcpServers = new java.util.ArrayList<>();
     /** 原生 tool calling 开关：开启后用 tools 数组代替散文 JSON 解析（需要端点支持）。不支持时自动降级到 JSON 解析。 */
     public boolean useToolCalling = true;
     /** 亲密互动完成时显示少量爱心粒子；姿态与移动不受此开关影响。 */
@@ -192,6 +196,8 @@ public final class ModConfig {
         }
         // v5：旧配置缺少 primitive boolean 时 Gson 会给 false；升级时恢复产品默认 true。
         if (configVersion < 5) affectionParticles = true;
+        if (configVersion < 9) chatProgressInChatBox = false;
+        if (mcpServers == null) mcpServers = new java.util.ArrayList<>();
         // 升级到当前版本号，后续手动修改不会被覆盖
         configVersion = CURRENT_CONFIG_VERSION;
     }
@@ -229,4 +235,5 @@ public final class ModConfig {
 
     public record Provider(String baseUrl, String apiKey, String model) {}
     public record Speech(String baseUrl, String apiKey, String model, String voice, String language, String instruction, String authType) {}
+    public record McpServer(String name, String transport, String command, java.util.List<String> args, String url, java.util.Map<String, String> headers, boolean enabled) {}
 }

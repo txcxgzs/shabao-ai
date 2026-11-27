@@ -101,6 +101,8 @@ public final class AutotestRunner {
                 .thenAccept(results::add)
                 .thenCompose(ignored -> testSnapshotAndReset(player))
                 .thenAccept(results::add)
+                .thenCompose(ignored -> testMcpIfConfigured(player))
+                .thenAccept(results::add)
                 .whenComplete((v, err) -> {
                     if (err != null) {
                         results.add(caseResult("suite_uncaught_exception", false, 0, String.valueOf(err)));
@@ -294,6 +296,32 @@ public final class AutotestRunner {
                 return caseResult("snapshot_ego_map_and_reset", ok, ms,
                         "egoMap=" + flags[0] + " lookTarget=" + flags[1] + " has400=" + has400);
             });
+        });
+    }
+
+    /** 用例 7：若已配置 MCP 工具（含测试 Mock MCP），实测大模型完整发现并调用 MCP 工具闭环 */
+    private static CompletableFuture<JsonObject> testMcpIfConfigured(ServerPlayerEntity player) {
+        long t0 = System.currentTimeMillis();
+        var mcp = cn.shabaoai.companion.ai.mcp.McpClientManager.get();
+        if (mcp.toolCount() == 0) {
+            return CompletableFuture.completedFuture(caseResult(
+                    "mcp_discovery_and_call", true, System.currentTimeMillis() - t0,
+                    "no_mcp_configured_skipped_cleanly"));
+        }
+        ShabaoAiMod.askAgent(player, "请用MCP工具查询一下沙包设定");
+        return CompletableFuture.supplyAsync(() -> {
+            long end = System.currentTimeMillis() + 15_000;
+            while (System.currentTimeMillis() < end && AgentRuntime.get().isBrainBusy(player.getUuid())) {
+                sleepQuietly(200);
+            }
+            sleepQuietly(250);
+            boolean called = AgentLogger.getRecent().stream()
+                    .anyMatch(e -> e.content() != null && e.content().contains("mcp_"));
+            boolean hasError = AgentLogger.getRecent().stream()
+                    .anyMatch(e -> "ERROR".equals(e.type()) && e.content() != null && e.content().contains("400"));
+            long ms = System.currentTimeMillis() - t0;
+            return caseResult("mcp_discovery_and_call", called && !hasError, ms,
+                    "tools=" + mcp.toolCount() + " mcpCalled=" + called + " has400=" + hasError);
         });
     }
 

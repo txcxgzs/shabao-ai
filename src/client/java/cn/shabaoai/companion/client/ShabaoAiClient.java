@@ -18,11 +18,13 @@
 package cn.shabaoai.companion.client;
 
 import cn.shabaoai.companion.entity.ModEntities;
+import cn.shabaoai.companion.net.CompanionUiPayload;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry;
+import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.util.InputUtil;
 import net.minecraft.client.util.ScreenshotRecorder;
@@ -43,7 +45,10 @@ public final class ShabaoAiClient implements ClientModInitializer {
     private final VoiceController voice = new VoiceController();
     private boolean held;
     private boolean suppressUntilRelease;
+    private boolean yHandled;
+    private boolean nHandled;
     private boolean autotestScreenshotTaken;
+    private long autotestScreenshotAtMs;
     private long autotestExitAtMs;
 
     @Override
@@ -52,10 +57,35 @@ public final class ShabaoAiClient implements ClientModInitializer {
         EntityRendererRegistry.register(ModEntities.COMPANION, CompanionRenderer::new);
         // 注册建筑绿色预览渲染器
         BuildPreviewRenderer.register();
+        // 注册 HUD 状态胶囊与快捷确认卡片
+        HudRenderCallback.EVENT.register(CompanionHudOverlay::render);
 
-        // V 键按住语音对话，松开发送
+        // V 键按住语音对话，松开发送；G 键打开独立气泡对话窗口
         KeyBinding key = KeyBindingHelper.registerKeyBinding(new KeyBinding("key.shabao_ai.voice", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_V, "category.shabao_ai"));
+        KeyBinding chatKey = KeyBindingHelper.registerKeyBinding(new KeyBinding("key.shabao_ai.chat", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_G, "category.shabao_ai"));
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            while (chatKey.wasPressed()) {
+                if (client.currentScreen == null && client.player != null) {
+                    client.setScreen(new CompanionChatScreen());
+                } else if (client.currentScreen instanceof CompanionChatScreen) {
+                    client.setScreen(null);
+                }
+            }
+            if (client.currentScreen == null && client.player != null && CompanionUiState.hasPendingConfirm()) {
+                long win = client.getWindow().getHandle();
+                boolean yDown = GLFW.glfwGetKey(win, GLFW.GLFW_KEY_Y) == GLFW.GLFW_PRESS;
+                boolean nDown = GLFW.glfwGetKey(win, GLFW.GLFW_KEY_N) == GLFW.GLFW_PRESS;
+                if (yDown && !yHandled) {
+                    CompanionUiState.sendConfirm(true);
+                } else if (nDown && !nHandled) {
+                    CompanionUiState.sendConfirm(false);
+                }
+                yHandled = yDown;
+                nHandled = nDown;
+            } else {
+                yHandled = false;
+                nHandled = false;
+            }
             boolean now = key.isPressed();
             if (client.currentScreen != null) {
                 if (voice.isRecording()) voice.stop(client);
@@ -75,23 +105,35 @@ public final class ShabaoAiClient implements ClientModInitializer {
         // 收到 AI 回复时播放 TTS
         ClientPlayNetworking.registerGlobalReceiver(cn.shabaoai.companion.net.AiReplyPayload.ID,
                 (payload, context) -> voice.speak(context.client(), payload.text()));
+        // 收到 UI 状态事件时更新客户端对话窗、HUD 胶囊与确认卡片
+        ClientPlayNetworking.registerGlobalReceiver(CompanionUiPayload.ID,
+                (payload, context) -> context.client().execute(() -> CompanionUiState.onPayload(payload)));
     }
 
     private void handleAutotestClientTick(net.minecraft.client.MinecraftClient client) {
         Path flag = Path.of("logs", "shabao-ai-autotest-done.flag");
+        long now = System.currentTimeMillis();
         if (!autotestScreenshotTaken && Files.exists(flag)) {
-            autotestScreenshotTaken = true;
-            try {
-                ScreenshotRecorder.saveScreenshot(
-                        client.runDirectory,
-                        "autotest-final.png",
-                        client.getFramebuffer(),
-                        msg -> {}
-                );
-            } catch (Exception ignored) {}
-            autotestExitAtMs = System.currentTimeMillis() + 1200;
+            if (autotestScreenshotAtMs == 0) {
+                // 先打开全新气泡对话界面，等几帧渲染后再截清晰 UI 实景图
+                client.setScreen(new CompanionChatScreen());
+                autotestScreenshotAtMs = now + 450;
+                return;
+            }
+            if (now >= autotestScreenshotAtMs) {
+                autotestScreenshotTaken = true;
+                try {
+                    ScreenshotRecorder.saveScreenshot(
+                            client.runDirectory,
+                            "autotest-final.png",
+                            client.getFramebuffer(),
+                            msg -> {}
+                    );
+                } catch (Exception ignored) {}
+                autotestExitAtMs = now + 900;
+            }
         }
-        if (autotestExitAtMs > 0 && System.currentTimeMillis() >= autotestExitAtMs) {
+        if (autotestExitAtMs > 0 && now >= autotestExitAtMs) {
             autotestExitAtMs = Long.MAX_VALUE;
             client.scheduleStop();
         }

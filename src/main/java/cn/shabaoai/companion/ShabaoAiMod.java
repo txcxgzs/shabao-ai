@@ -67,6 +67,7 @@ public final class ShabaoAiMod implements ModInitializer {
         // 【防篡改·内测版】启动即做完整性校验 + 版权声明（校验失败则置标记，AI 工作被锁定）
         GuardCore.check();
         ModConfig.get();
+        cn.shabaoai.companion.ai.mcp.McpClientManager.get().refresh(ModConfig.get().mcpServers);
         // 【D2 示例即测试】启动自检提示词完整示例能否通过框架校验（失败会在日志 ERROR 报警）
         AgentExecutor.verifyPromptExamples();
         // 延迟注册实体类型（避免静态初始化触发 Registry 类加载问题）
@@ -74,11 +75,18 @@ public final class ShabaoAiMod implements ModInitializer {
 
         // 注册网络通信 payload
         PayloadTypeRegistry.playC2S().register(AiPromptPayload.ID, AiPromptPayload.CODEC);
+        PayloadTypeRegistry.playC2S().register(cn.shabaoai.companion.net.AiConfirmPayload.ID,
+                cn.shabaoai.companion.net.AiConfirmPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(AiReplyPayload.ID, AiReplyPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(BuildPreviewPayload.ID, BuildPreviewPayload.CODEC);
-        // 语音输入：客户端发来文本，走 Agent 模式
+        PayloadTypeRegistry.playS2C().register(cn.shabaoai.companion.net.CompanionUiPayload.ID,
+                cn.shabaoai.companion.net.CompanionUiPayload.CODEC);
+        // 语音与独立对话面板输入：客户端发来文本，走 Agent 模式
         ServerPlayNetworking.registerGlobalReceiver(AiPromptPayload.ID,
                 (payload, context) -> askAgent(context.player(), payload.text()));
+        ServerPlayNetworking.registerGlobalReceiver(cn.shabaoai.companion.net.AiConfirmPayload.ID,
+                (payload, context) -> context.server().execute(
+                        () -> ConfirmationManager.resolveFromClient(context.player(), payload.approved())));
 
         // 聊天框监听：不拦截消息（return true），消息发送后检查是否需要转发给 AI
         ServerMessageEvents.ALLOW_CHAT_MESSAGE.register((message, sender, params) -> {
@@ -124,6 +132,7 @@ public final class ShabaoAiMod implements ModInitializer {
             AGENT.clearAllSessions();
             // 【M3】立即落盘待写的建筑记忆（延迟写盘任务可能还没执行）
             cn.shabaoai.companion.ai.BuildMemory.flushAll();
+            cn.shabaoai.companion.ai.mcp.McpClientManager.get().shutdownAll();
             // 【世界退出清理】清空 AgentRuntime 全部状态（goal/技能/脑调度/世界变化累积/缓存）：
             // 同 JVM 退出到主菜单再进新世界，旧世界状态（尤其 torch_place 常驻）绝不残留
             cn.shabaoai.companion.ai.AgentRuntime.get().clearAll();
@@ -169,9 +178,11 @@ public final class ShabaoAiMod implements ModInitializer {
                 }))
                 .then(literal("reload").requires(s -> s.hasPermissionLevel(2)).executes(c -> {
                     ModConfig.reload();
+                    cn.shabaoai.companion.ai.mcp.McpClientManager.get().refresh(ModConfig.get().mcpServers);
                     // 【L6】重载后刷新所有会话的 system 提示词，避免提示词引用旧配置
                     AGENT.refreshSystemPrompts(ModConfig.get());
-                    c.getSource().sendFeedback(() -> Text.literal("沙包 AI 配置已重载"), false);
+                    c.getSource().sendFeedback(() -> Text.literal("沙包 AI 配置与 MCP 已重载（MCP工具="
+                            + cn.shabaoai.companion.ai.mcp.McpClientManager.get().toolCount() + "）"), false);
                     return 1;
                 }))
                 .then(literal("log").executes(c -> { showLog(c.getSource().getPlayerOrThrow()); return 1; })
@@ -248,6 +259,12 @@ public final class ShabaoAiMod implements ModInitializer {
         if (GuardCore.isTampered()) {
             player.sendMessage(Text.literal("§c本程序为 txcxgzs 开发的沙包AI授权内测版，检测到程序被非法修改，AI 功能已锁定。"));
             return;
+        }
+        String trimmed = message == null ? "" : message.trim();
+        if (!trimmed.isEmpty() && !trimmed.equalsIgnoreCase("stop")
+                && !trimmed.equals("清空对话") && !trimmed.equals("/清空对话") && !trimmed.equals("忘记我们之前说的")) {
+            String pname = player.getDisplayName() != null ? player.getDisplayName().getString() : player.getName().getString();
+            CompanionManager.sendUiEvent(player, cn.shabaoai.companion.net.CompanionUiPayload.safe("user_msg", pname, trimmed, 0));
         }
         // 【v22·Runtime 化】消息当事件进常驻 Runtime。
         // 并发控制已由 BrainScheduler 全权接管（每玩家串行 + 优先级 + 世代失效），

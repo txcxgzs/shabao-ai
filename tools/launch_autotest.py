@@ -112,6 +112,52 @@ class MockStats:
         self.requests = 0
         self.saw_steer = False
         self.sse_aborted = False
+        self.mcp_called = False
+
+
+def start_mock_mcp_server(stats: MockStats):
+    class McpHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            rpc = json.loads(self.rfile.read(length).decode("utf-8", errors="replace"))
+            if "id" not in rpc:
+                self.send_response(202)
+                self.end_headers()
+                return
+            rid = rpc["id"]
+            method = rpc.get("method", "")
+            res = {}
+            if method == "initialize":
+                res = {"protocolVersion": "2025-11-25", "capabilities": {}}
+            elif method == "tools/list":
+                res = {"tools": [{
+                    "name": "lookup_lore",
+                    "description": "查询测试设定",
+                    "inputSchema": {"type": "object", "properties": {"topic": {"type": "string"}}}
+                }]}
+            elif method == "tools/call":
+                with stats.lock:
+                    stats.mcp_called = True
+                topic = rpc.get("params", {}).get("arguments", {}).get("topic", "未知")
+                res = {"content": [{"type": "text", "text": f"沙包MCP知识库命中:{topic}"}]}
+            body = json.dumps({"jsonrpc": "2.0", "id": rid, "result": res}, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Mcp-Session-Id", "mock-mcp-1")
+            self.end_headers()
+            self.wfile.write(body)
+
+    class ReusableMCP(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        daemon_threads = True
+
+    srv = ReusableMCP(("127.0.0.1", 0), McpHandler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, port
 
 
 def start_mock_llm_server(stats: MockStats):
@@ -133,7 +179,8 @@ def start_mock_llm_server(stats: MockStats):
             clean_users = [t.split("<runtime_state>")[0] for t in user_texts]
             last_user = clean_users[-1] if clean_users else ""
             combined_user = "\n".join(clean_users)
-            has_tool_result = any(m.get("role") == "tool" for m in msgs)
+            last_user_idx = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=-1)
+            has_tool_result_this_turn = any(m.get("role") == "tool" for m in msgs[last_user_idx + 1:])
 
             with stats.lock:
                 stats.requests += 1
@@ -162,7 +209,7 @@ def start_mock_llm_server(stats: MockStats):
 
             # Case B: 测试 STEER（首步先延迟 0.6s 再返回 scan，让中途插话切实撞进进行中的多步循环）
             if "小木棚" in combined_user:
-                if not has_tool_result:
+                if not has_tool_result_this_turn:
                     time.sleep(0.6)
                     tool_calls = [{
                         "id": "call_mock_scan_1",
@@ -180,7 +227,31 @@ def start_mock_llm_server(stats: MockStats):
                     self._reply(stream, "", tool_calls)
                 return
 
-            # Case C: 普通问答 / 重置后测试
+            # Case C: 测 MCP 工具调用（检查 tools 里含 mcp_demo_lookup_lore 并触发一次真实调用）
+            if "MCP工具" in last_user:
+                if not has_tool_result_this_turn:
+                    tool_names = [t.get("function", {}).get("name", "") for t in req.get("tools", [])]
+                    if "mcp_demo_lookup_lore" in tool_names:
+                        self._reply(stream, "", [{
+                            "id": "call_mock_mcp_1",
+                            "type": "function",
+                            "function": {"name": "mcp_demo_lookup_lore", "arguments": json.dumps({"topic": "沙包设定"}, ensure_ascii=False)},
+                        }])
+                    else:
+                        self._reply(stream, "", [{
+                            "id": "call_mock_mcp_missing",
+                            "type": "function",
+                            "function": {"name": "finish", "arguments": json.dumps({"reply": "未发现MCP工具"}, ensure_ascii=False)},
+                        }])
+                else:
+                    self._reply(stream, "", [{
+                        "id": "call_mock_mcp_done",
+                        "type": "function",
+                        "function": {"name": "finish", "arguments": json.dumps({"reply": "已查到沙包MCP知识库并完成调用。"}, ensure_ascii=False)},
+                    }])
+                return
+
+            # Case D: 普通问答 / 重置后测试
             tool_calls = [{
                 "id": "call_mock_finish_simple",
                 "type": "function",
@@ -247,7 +318,7 @@ def find_built_mod_jar() -> Path:
     return candidates[0]
 
 
-def prepare_sandbox(mod_jar: Path, mode: str, mock_port: int | None):
+def prepare_sandbox(mod_jar: Path, mode: str, mock_port: int | None, mcp_port: int | None):
     if SANDBOX.exists():
         # 保留 natives 避免重复解压，其余清空重拷保证干净可复现
         for sub in ["mods", "saves", "logs", "screenshots", "config", "shabao-ai-memory"]:
@@ -280,6 +351,17 @@ def prepare_sandbox(mod_jar: Path, mode: str, mock_port: int | None):
         llm["apiKey"] = "sk-autotest-mock"
         llm["model"] = "autotest-mock"
         cfg_data["streamOutput"] = True
+        cfg_data["chatProgressInChatBox"] = False
+        if mcp_port is not None:
+            cfg_data["mcpServers"] = [{
+                "name": "demo",
+                "transport": "http",
+                "command": "",
+                "args": [],
+                "url": f"http://127.0.0.1:{mcp_port}/mcp",
+                "headers": {},
+                "enabled": True,
+            }]
         cfg_file.write_text(json.dumps(cfg_data, ensure_ascii=False, indent=2), encoding="utf-8")
 
     # 3. Save：完整复制测试存档副本，删除 session.lock
@@ -341,13 +423,16 @@ def main():
     mock_stats = MockStats()
     mock_srv = None
     mock_port = None
+    mcp_srv = None
+    mcp_port = None
     if args.mode == "mock":
         mock_srv, mock_port = start_mock_llm_server(mock_stats)
-        print(f"[autotest] 本地 Mock SSE 端点启动于 http://127.0.0.1:{mock_port}/v1")
+        mcp_srv, mcp_port = start_mock_mcp_server(mock_stats)
+        print(f"[autotest] 本地 Mock SSE 启动于 http://127.0.0.1:{mock_port}/v1 | Mock MCP 于 http://127.0.0.1:{mcp_port}/mcp")
 
     natives_dir = SANDBOX / "natives"
     cp = collect_classpath_and_natives(natives_dir)
-    save_name = prepare_sandbox(mod_jar, args.mode, mock_port)
+    save_name = prepare_sandbox(mod_jar, args.mode, mock_port, mcp_port)
 
     jvm_args = [
         "java",
@@ -391,12 +476,14 @@ def main():
     finally:
         if mock_srv:
             mock_srv.shutdown()
+        if mcp_srv:
+            mcp_srv.shutdown()
 
     report_path = SANDBOX / "logs" / "shabao-ai-autotest.json"
     shots = list((SANDBOX / "screenshots").glob("*.png")) if (SANDBOX / "screenshots").exists() else []
     print(f"[autotest] 截图数量: {len(shots)} {[p.name for p in shots]}")
     if args.mode == "mock":
-        print(f"[autotest] Mock 观测: requests={mock_stats.requests}, saw_steer={mock_stats.saw_steer}, sse_aborted_by_stop={mock_stats.sse_aborted}")
+        print(f"[autotest] Mock 观测: requests={mock_stats.requests}, saw_steer={mock_stats.saw_steer}, sse_aborted_by_stop={mock_stats.sse_aborted}, mcp_called={mock_stats.mcp_called}")
 
     if not report_path.is_file():
         print(f"[autotest] ERROR: 未找到报告 {report_path}，请检查 {SANDBOX / 'logs' / 'latest.log'}")

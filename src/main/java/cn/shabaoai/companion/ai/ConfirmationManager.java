@@ -18,6 +18,8 @@
 package cn.shabaoai.companion.ai;
 
 import cn.shabaoai.companion.config.ModConfig;
+import cn.shabaoai.companion.entity.CompanionManager;
+import cn.shabaoai.companion.net.CompanionUiPayload;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.text.Text;
 
@@ -70,19 +72,36 @@ public final class ConfirmationManager {
         PendingConfirmation pending = new PendingConfirmation(future, prompt);
         PendingConfirmation old = PENDING.put(uuid, pending);
         if (old != null) old.future.complete(false);
-        // 发送询问消息
+        // 发送询问消息 + 客户端快捷确认卡片 + 头顶状态
         String name = ModConfig.normalizeCompanionName(ModConfig.get().companionName);
-        player.sendMessage(Text.literal("§e[" + name + "确认] §f" + prompt));
-        player.sendMessage(Text.literal("§7聊天输入\"确认\"或\"取消\""));
+        player.sendMessage(Text.literal("§e[" + name + "确认] §f" + prompt + " §7(按 [Y] 同意 / [N] 拒绝，或聊天输入\"确认\"/\"取消\")"));
+        CompanionManager.setLiveStatus(uuid, "等你确认");
+        CompanionManager.sendUiEvent(player, CompanionUiPayload.safe(
+                "confirm", name, prompt, (int) (CONFIRM_TIMEOUT_SECONDS * 1000)));
         TIMEOUTS.schedule(() -> {
             if (PENDING.remove(uuid, pending)) {
                 pending.future.complete(false);
+                CompanionManager.setLiveStatus(uuid, "");
+                CompanionManager.sendUiEvent(player, CompanionUiPayload.safe("confirm_clear", "", "", 0));
                 if (player.getServer() != null) {
                     player.getServer().execute(() -> player.sendMessage(Text.literal("§7确认已超时，本次操作已取消。")));
                 }
             }
         }, CONFIRM_TIMEOUT_SECONDS, TimeUnit.SECONDS);
         return future;
+    }
+
+    /** 来自客户端 HUD / 对话窗按钮或 [Y/N] 快捷键的确认回复 */
+    public static boolean resolveFromClient(ServerPlayerEntity player, boolean approved) {
+        if (player == null) return false;
+        UUID uuid = player.getUuid();
+        PendingConfirmation pending = PENDING.remove(uuid);
+        if (pending == null) return false;
+        pending.future.complete(approved);
+        CompanionManager.setLiveStatus(uuid, approved ? "继续执行" : "");
+        CompanionManager.sendUiEvent(player, CompanionUiPayload.safe("confirm_clear", "", "", 0));
+        player.sendMessage(Text.literal(approved ? "§a已确认，继续执行。" : "§7已取消。"));
+        return true;
     }
 
     /**
@@ -102,6 +121,8 @@ public final class ConfirmationManager {
                 || trimmed.equalsIgnoreCase("yes") || trimmed.equalsIgnoreCase("y")) {
             if (!PENDING.remove(uuid, pending)) return false;
             pending.future.complete(true);
+            CompanionManager.setLiveStatus(uuid, "继续执行");
+            CompanionManager.sendUiEvent(player, CompanionUiPayload.safe("confirm_clear", "", "", 0));
             player.sendMessage(Text.literal("§a已确认，继续执行。"));
             return true;
         }
@@ -110,6 +131,8 @@ public final class ConfirmationManager {
                 || trimmed.equalsIgnoreCase("no") || trimmed.equalsIgnoreCase("n")) {
             if (!PENDING.remove(uuid, pending)) return false;
             pending.future.complete(false);
+            CompanionManager.setLiveStatus(uuid, "");
+            CompanionManager.sendUiEvent(player, CompanionUiPayload.safe("confirm_clear", "", "", 0));
             player.sendMessage(Text.literal("§7已取消。"));
             return true;
         }

@@ -729,6 +729,8 @@ public final class AgentExecutor {
             // 【P1-O1】todo 一并清空（会话历史清空了，任务规划也归零）
             persistentTodos.remove(player.getUuid());
             CompanionManager.setBuilding(player.getUuid(), false);
+            CompanionManager.setLiveStatus(player.getUuid(), "");
+            CompanionManager.sendUiEvent(player, cn.shabaoai.companion.net.CompanionUiPayload.safe("clear_history", "", "", 0));
             AgentLogger.logInfo("玩家清空对话历史（玩家=" + player.getName().getString() + "）");
             return CompletableFuture.completedFuture("已清空对话历史，我重新开始了。");
         }
@@ -774,6 +776,8 @@ public final class AgentExecutor {
             activeForegroundSessions.remove(player.getUuid(), state);
             AgentRuntime.get().unbindCancelToken(player.getUuid(), cancelToken);
             CompanionManager.setBuilding(player.getUuid(), false);
+            CompanionManager.setLiveStatus(player.getUuid(), "");
+            CompanionManager.sendUiEvent(player, cn.shabaoai.companion.net.CompanionUiPayload.safe("status", "", "", 0));
             boolean wasCancelled = cancelToken.isCancelled()
                     || (stillValid != null && !stillValid.getAsBoolean())
                     || isCancellationError(error);
@@ -1118,11 +1122,18 @@ public final class AgentExecutor {
         if (config.streamOutput) {
             chatFuture = chatStreamWithProgress(player, callMessages, step, config, state);
         } else {
-            // 非流式模式没有思考内容，reasoning 为空
+            // 非流式模式也向 HUD/头顶状态同步思考状态
+            CompanionManager.setLiveStatus(player.getUuid(), "思考中…");
+            CompanionManager.sendUiEvent(player, cn.shabaoai.companion.net.CompanionUiPayload.safe(
+                    "thinking", "步骤" + (step + 1), "", 0));
             chatFuture = llm.chat(callMessages, config.useToolCalling ? buildToolDefinitions() : null, state.cancelToken());
         }
 
         return chatFuture.thenCompose(result -> {
+            if (result.reasoning() != null && !result.reasoning().isBlank()) {
+                CompanionManager.sendUiEvent(player, cn.shabaoai.companion.net.CompanionUiPayload.safe(
+                        "reasoning_full", "步骤" + (step + 1), result.reasoning(), 0));
+            }
             if (result.promptTokens() >= 0) {
                 sessionPromptTokens.put(player.getUuid(), result.promptTokens());
                 AgentLogger.logInfo("精确上下文 usage: 玩家=" + player.getUuidAsString()
@@ -1466,6 +1477,7 @@ public final class AgentExecutor {
             case RESUME_WAIT -> "resume_wait 恢复等待中的目标";
             case RELATIONSHIP -> "relationship 关系动作 " + a.relationshipAction;
             case SOCIAL_INTERACTION -> "social_interaction 身体互动 " + a.socialInteractionAction;
+            case MCP_CALL -> "mcp " + a.queryBlockId;
         };
     }
 
@@ -1522,36 +1534,48 @@ public final class AgentExecutor {
         // 思考内容回调：紫色前缀显示，让玩家看到 AI 在想什么
         // 【改回】显示在聊天区（sendMessage 第二参 false，左 talk 区域）——
         // 之前修G 挪到 actionbar（屏幕中上方）不符合操作习惯，改回聊天框
+        CompanionManager.setLiveStatus(player.getUuid(), "思考中…");
+        CompanionManager.sendUiEvent(player, cn.shabaoai.companion.net.CompanionUiPayload.safe(
+                "thinking", "步骤" + (step + 1), "", 0));
+
         Consumer<String> onReasoning = delta -> {
             reasoningBuffer.append(delta);
             long now = System.currentTimeMillis();
-            if (now - lastReasoningUpdate[0] < 500) return;
+            if (now - lastReasoningUpdate[0] < 350) return;
             lastReasoningUpdate[0] = now;
 
-            double secs = Duration.between(startTime, Instant.now()).toMillis() / 1000.0;
-            String preview = reasoningBuffer.substring(Math.max(0, reasoningBuffer.length() - 30))
+            long ms = Duration.between(startTime, Instant.now()).toMillis();
+            double secs = ms / 1000.0;
+            String preview = reasoningBuffer.substring(Math.max(0, reasoningBuffer.length() - 36))
                     .replace("\n", " ").replace("\r", "");
-            String progress = String.format("§d[步骤%d 思考中 %d字 %.1fs] §f%s",
-                    step + 1, reasoningBuffer.length(), secs, preview);
-            if (player.getServer() != null) {
+            CompanionManager.setLiveStatus(player.getUuid(), "思考中…");
+            CompanionManager.sendUiEvent(player, cn.shabaoai.companion.net.CompanionUiPayload.safe(
+                    "thinking", "步骤" + (step + 1), preview, (int) ms));
+            if (config.chatProgressInChatBox && player.getServer() != null) {
+                String progress = String.format("§d[步骤%d 思考中 %d字 %.1fs] §f%s",
+                        step + 1, reasoningBuffer.length(), secs, preview);
                 player.getServer().execute(() -> player.sendMessage(Text.literal(progress), false));
             }
         };
 
-        // 正式回复回调：灰色前缀显示字符数+耗时+预览
+        // 正式回复回调：同步到 HUD/独立对话窗（仅开启 chatProgressInChatBox 时才写聊天框）
         Consumer<String> onDelta = delta -> {
             buffer.append(delta);
             long now = System.currentTimeMillis();
-            if (now - lastDeltaUpdate[0] < 500) return;
+            if (now - lastDeltaUpdate[0] < 350) return;
             lastDeltaUpdate[0] = now;
 
             int chars = buffer.length();
-            double secs = Duration.between(startTime, Instant.now()).toMillis() / 1000.0;
-            String preview = buffer.substring(Math.max(0, buffer.length() - 30))
+            long ms = Duration.between(startTime, Instant.now()).toMillis();
+            double secs = ms / 1000.0;
+            String preview = buffer.substring(Math.max(0, buffer.length() - 36))
                     .replace("\n", " ").replace("\r", "");
-            String progress = String.format("§7[步骤%d 生成中 %d字 %.1fs] §f%s",
-                    step + 1, chars, secs, preview);
-            if (player.getServer() != null) {
+            CompanionManager.setLiveStatus(player.getUuid(), "回复中…");
+            CompanionManager.sendUiEvent(player, cn.shabaoai.companion.net.CompanionUiPayload.safe(
+                    "streaming", "步骤" + (step + 1), preview, (int) ms));
+            if (config.chatProgressInChatBox && player.getServer() != null) {
+                String progress = String.format("§7[步骤%d 生成中 %d字 %.1fs] §f%s",
+                        step + 1, chars, secs, preview);
                 player.getServer().execute(() -> player.sendMessage(Text.literal(progress), false));
             }
         };
@@ -1607,6 +1631,11 @@ public final class AgentExecutor {
                  SPEAK, SET_COGNITION, SCHEDULE_THINK, COMPLETE_GOAL, PAUSE_GOAL, RESUME_WAIT,
                  RELATIONSHIP, SOCIAL_INTERACTION ->
                     runOnMainThread(player, () -> executeRuntimeControl(player, action, state.foregroundTurnId()));
+            case MCP_CALL -> {
+                CompanionManager.setLiveStatus(player.getUuid(), "调用外部工具");
+                yield cn.shabaoai.companion.ai.mcp.McpClientManager.get()
+                        .callToolAsync(action.queryBlockId, action.goalParams);
+            }
             default -> CompletableFuture.completedFuture(action.reply == null ? "" : action.reply);
         };
         return execution.whenComplete((value, error) -> {
@@ -1807,6 +1836,7 @@ public final class AgentExecutor {
             case RESUME_WAIT -> "恢复等待中的目标";
             case RELATIONSHIP -> "action=" + action.relationshipAction;
             case SOCIAL_INTERACTION -> "action=" + action.socialInteractionAction;
+            case MCP_CALL -> "tool=" + action.queryBlockId;
             case FINISH -> "reply=" + action.reply;
         };
     }
@@ -4322,6 +4352,11 @@ public final class AgentExecutor {
                 ),
                 "required", arr("action")
         )));
+        // 动态合入外部 MCP 服务工具
+        JsonArray mcpTools = cn.shabaoai.companion.ai.mcp.McpClientManager.get().buildOpenAiToolDefinitions();
+        for (int i = 0; i < mcpTools.size(); i++) {
+            tools.add(mcpTools.get(i));
+        }
         // finish
         tools.add(tool("finish", "结束本轮思考并可回复玩家；不会结束长期目标", obj(
                 "type", "object",

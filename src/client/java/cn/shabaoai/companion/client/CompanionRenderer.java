@@ -18,10 +18,13 @@
 package cn.shabaoai.companion.client;
 
 import cn.shabaoai.companion.entity.CompanionEntity;
+import net.minecraft.client.render.VertexConsumerProvider;
 import net.minecraft.client.render.entity.EntityRendererFactory;
 import net.minecraft.client.render.entity.LivingEntityRenderer;
 import net.minecraft.client.render.entity.model.EntityModelLayers;
 import net.minecraft.client.render.entity.model.PlayerEntityModel;
+import net.minecraft.client.util.math.MatrixStack;
+import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
 
 /**
@@ -47,5 +50,19 @@ public class CompanionRenderer extends LivingEntityRenderer<CompanionEntity, Pla
     @Override
     public Identifier getTexture(CompanionEntity entity) {
         return CompanionSkinTexture.getOrFallback(STEVE_TEXTURE);
+    }
+
+    @Override
+    protected void renderLabelIfPresent(CompanionEntity entity, Text text, MatrixStack matrices,
+                                        VertexConsumerProvider vertexConsumers, int light, float tickDelta) {
+        super.renderLabelIfPresent(entity, text, matrices, vertexConsumers, light, tickDelta);
+        String status = entity.getLiveStatus();
+        if (status != null && !status.isBlank()) {
+            matrices.push();
+            matrices.translate(0.0, 0.28, 0.0);
+            super.renderLabelIfPresent(entity, Text.literal("§e[" + status + "]"),
+                    matrices, vertexConsumers, light, tickDelta);
+            matrices.pop();
+        }
     }
 }

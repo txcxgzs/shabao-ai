@@ -139,7 +139,26 @@ public final class CompanionManager {
             if (ServerPlayNetworking.canSend(owner, AiReplyPayload.ID)) {
                 ServerPlayNetworking.send(owner, new AiReplyPayload(message));
             }
+            sendUiEvent(owner, cn.shabaoai.companion.net.CompanionUiPayload.safe("assistant_msg", name, message, 0));
         });
+    }
+
+    public static void sendUiEvent(ServerPlayerEntity owner, cn.shabaoai.companion.net.CompanionUiPayload payload) {
+        if (owner == null || payload == null || owner.getServer() == null) return;
+        owner.getServer().execute(() -> {
+            if (!owner.isRemoved() && ServerPlayNetworking.canSend(owner, cn.shabaoai.companion.net.CompanionUiPayload.ID)) {
+                ServerPlayNetworking.send(owner, payload);
+            }
+        });
+    }
+
+    public static void setLiveStatus(UUID ownerUuid, String status) {
+        CompanionEntity companion = COMPANIONS.get(ownerUuid);
+        if (companion != null && !companion.isRemoved() && companion.getServer() != null) {
+            companion.getServer().execute(() -> {
+                if (!companion.isRemoved()) companion.setLiveStatus(status);
+            });
+        }
     }
 
     /** 玩家跨维度时重建伙伴到玩家所在世界，保留名字与跟随开关。 */

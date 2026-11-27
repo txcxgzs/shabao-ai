@@ -65,7 +65,7 @@ public final class AgentAction {
     // 【Cognition】SET_COGNITION：设置目标认知策略（mode/min/max/预约）；SCHEDULE_THINK：预约下次思考
     // 【长期目标语义】COMPLETE_GOAL：显式结束长期目标（与 FINISH 解耦——finish 只结束本轮思考）
     // 【Fast Path 退场】PAUSE_GOAL：暂停当前目标（等 resume_wait/新指令恢复）；RESUME_WAIT：恢复等待中的目标
-    public enum Type { SCAN, QUERY, QUERY_BLOCK, QUERY_BUILDING, RECALL, PLACE, BUILD_PLAN, WALK, PLAN, COMMAND, VERIFY_PATH, OPEN_DOOR, CLOSE_DOOR, INTERACT, FINISH, SET_GOAL, CANCEL_GOAL, START_SKILL, STOP_SKILL, WAIT, WAIT_UNTIL, SPEAK, SET_COGNITION, SCHEDULE_THINK, COMPLETE_GOAL, PAUSE_GOAL, RESUME_WAIT, RELATIONSHIP, SOCIAL_INTERACTION }
+    public enum Type { SCAN, QUERY, QUERY_BLOCK, QUERY_BUILDING, RECALL, PLACE, BUILD_PLAN, WALK, PLAN, COMMAND, VERIFY_PATH, OPEN_DOOR, CLOSE_DOOR, INTERACT, FINISH, SET_GOAL, CANCEL_GOAL, START_SKILL, STOP_SKILL, WAIT, WAIT_UNTIL, SPEAK, SET_COGNITION, SCHEDULE_THINK, COMPLETE_GOAL, PAUSE_GOAL, RESUME_WAIT, RELATIONSHIP, SOCIAL_INTERACTION, MCP_CALL }
 
     /** 单个 shape 展开的方块数上限，防止 LLM 返回超大坐标导致 OOM */
     private static final int MAX_SHAPE_BLOCKS = 50000;
@@ -188,6 +188,12 @@ public final class AgentAction {
         return new AgentAction(Type.FINISH, reply, 0, 0, 0, 0, null, null, null, null, null, null);
     }
 
+    public static AgentAction mcpCall(String exposedName, JsonObject args) {
+        AgentAction a = new AgentAction(Type.MCP_CALL, null, 0, 0, 0, 0, null, null, null, null, exposedName, null);
+        a.goalParams = args;
+        return a;
+    }
+
     public static AgentAction error(String reason) {
         return new AgentAction(Type.FINISH, "（动作解析失败：" + reason + "）",
                 0, 0, 0, 0, null, null, null, null, null, reason);
@@ -241,6 +247,10 @@ public final class AgentAction {
                 continue;
             }
             // 从 fromJson 复用解析逻辑：构造一个 {action, args} 包装对象
+            if (name != null && (name.startsWith("mcp_") || cn.shabaoai.companion.ai.mcp.McpClientManager.get().hasTool(name))) {
+                out.add(mcpCall(name, args).withToolCallId(id));
+                continue;
+            }
             JsonObject wrapped = new JsonObject();
             wrapped.addProperty("action", name);
             wrapped.add("args", args);

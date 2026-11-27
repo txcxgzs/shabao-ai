@@ -65,6 +65,8 @@ public class CompanionEntity extends MobEntity {
             DataTracker.registerData(CompanionEntity.class, TrackedDataHandlerRegistry.BOOLEAN);
     private static final TrackedData<Long> INTERACTION_STARTED_AT =
             DataTracker.registerData(CompanionEntity.class, TrackedDataHandlerRegistry.LONG);
+    private static final TrackedData<String> LIVE_STATUS =
+            DataTracker.registerData(CompanionEntity.class, TrackedDataHandlerRegistry.STRING);
     /** 主人 UUID，持久化用 */
     private UUID ownerUuid;
     /** 是否正在建造（建造时停止跟随主人，盯工地） */
@@ -94,6 +96,19 @@ public class CompanionEntity extends MobEntity {
         builder.add(INTERACTION_PARTNER_ID, -1);
         builder.add(INTERACTION_LEFT_ARM, true);
         builder.add(INTERACTION_STARTED_AT, 0L);
+        builder.add(LIVE_STATUS, "");
+    }
+
+    public String getLiveStatus() {
+        return dataTracker.get(LIVE_STATUS);
+    }
+
+    public void setLiveStatus(String status) {
+        String s = status == null ? "" : status.trim();
+        if (s.length() > 32) s = s.substring(0, 32);
+        if (!s.equals(dataTracker.get(LIVE_STATUS))) {
+            dataTracker.set(LIVE_STATUS, s);
+        }
     }
 
     @Override
