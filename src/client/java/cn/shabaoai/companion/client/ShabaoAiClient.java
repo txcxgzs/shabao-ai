@@ -60,14 +60,22 @@ public final class ShabaoAiClient implements ClientModInitializer {
         // 注册 HUD 状态胶囊与快捷确认卡片
         HudRenderCallback.EVENT.register(CompanionHudOverlay::render);
 
-        // V 键按住语音对话，松开发送；G 键打开独立气泡对话窗口
+        // V 键按住语音对话，G 键打开独立气泡对话窗口，H 键打开底部极简快捷输入条
         KeyBinding key = KeyBindingHelper.registerKeyBinding(new KeyBinding("key.shabao_ai.voice", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_V, "category.shabao_ai"));
         KeyBinding chatKey = KeyBindingHelper.registerKeyBinding(new KeyBinding("key.shabao_ai.chat", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_G, "category.shabao_ai"));
+        KeyBinding quickChatKey = KeyBindingHelper.registerKeyBinding(new KeyBinding("key.shabao_ai.quick_chat", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_H, "category.shabao_ai"));
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (chatKey.wasPressed()) {
                 if (client.currentScreen == null && client.player != null) {
                     client.setScreen(new CompanionChatScreen());
                 } else if (client.currentScreen instanceof CompanionChatScreen) {
+                    client.setScreen(null);
+                }
+            }
+            while (quickChatKey.wasPressed()) {
+                if (client.currentScreen == null && client.player != null) {
+                    client.setScreen(new CompanionQuickChatScreen());
+                } else if (client.currentScreen instanceof CompanionQuickChatScreen) {
                     client.setScreen(null);
                 }
             }

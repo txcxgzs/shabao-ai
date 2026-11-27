@@ -24,7 +24,7 @@ import net.minecraft.client.render.RenderTickCounter;
 
 /**
  * 屏幕 HUD 悬浮胶囊：
- * 1) 左上角精简陪伴状态胶囊（带同伴头像 + 2px 强调条，打开对话窗时自动隐去）；
+ * 1) 左上角精简陪伴状态条（无硬边框，伴侣头像 + 2px 强调条，打开对话面板时隐去）；
  * 2) 底部快捷栏上方的高对比度危险动作确认卡（按 Y 同意 / N 拒绝）。
  */
 public final class CompanionHudOverlay {
@@ -36,11 +36,12 @@ public final class CompanionHudOverlay {
         if (mc == null || mc.player == null || mc.options.hudHidden) return;
         if (mc.currentScreen instanceof CompanionChatScreen) return;
 
+        ShabaoUiStyle.Theme th = ShabaoUiStyle.theme();
         TextRenderer tr = mc.textRenderer;
         int sw = mc.getWindow().getScaledWidth();
         int sh = mc.getWindow().getScaledHeight();
 
-        // 1. 左上角状态胶囊（仅在 AI 思考/回复/执行工具时弹出）
+        // 1. 左上角无硬框状态胶囊
         String phase = CompanionUiState.getLivePhase();
         if (phase != null && !phase.isBlank() && !"idle".equals(phase)) {
             String label = ShabaoUiStyle.phaseLabel(
@@ -53,23 +54,24 @@ public final class CompanionHudOverlay {
                 preview = trimPreview(tr, preview, 160);
                 textW = Math.max(textW, tr.getWidth(preview));
             }
-            int boxW = Math.min(210, Math.max(96, 28 + textW));
-            int boxH = hasSub ? 30 : 20;
+            int boxW = Math.min(210, Math.max(92, 28 + textW));
+            int boxH = hasSub ? 28 : 20;
             int bx = 8;
             int by = 8;
-            int accent = ShabaoUiStyle.phaseColor(phase);
+            int accent = ShabaoUiStyle.phaseColor(th, phase);
+            int bg = (th.band() & 0x00FFFFFF) | 0xE6000000;
 
-            ShabaoUiStyle.box(ctx, bx, by, boxW, boxH, ShabaoUiStyle.PANEL_BG, ShabaoUiStyle.BORDER_OUTER);
-            ctx.fill(bx + 1, by + 1, bx + 3, by + boxH - 1, accent);
-            ShabaoUiStyle.drawSkinHead(ctx, ShabaoUiStyle.companionSkin(), bx + 6, by + (boxH - 12) / 2, 12, ShabaoUiStyle.BORDER_SUBTLE);
+            ctx.fill(bx, by, bx + boxW, by + boxH, bg);
+            ctx.fill(bx, by, bx + 2, by + boxH, accent);
+            ShabaoUiStyle.drawSkinHead(ctx, ShabaoUiStyle.companionSkin(), bx + 6, by + (boxH - 12) / 2, 12);
 
-            ctx.drawText(tr, label, bx + 22, by + (hasSub ? 5 : 6), accent, false);
+            ctx.drawText(tr, label, bx + 22, by + (hasSub ? 4 : 6), accent, false);
             if (hasSub) {
-                ctx.drawText(tr, preview, bx + 22, by + 17, ShabaoUiStyle.TEXT_SECONDARY, false);
+                ctx.drawText(tr, preview, bx + 22, by + 15, th.textDim(), false);
             }
         }
 
-        // 2. 危险操作 [Y/N] 确认卡片（快捷栏正上方居中）
+        // 2. 危险操作 [Y/N] 确认卡片
         if (CompanionUiState.hasPendingConfirm()) {
             String title = CompanionUiState.getConfirmTitle();
             String prompt = trimPreview(tr, CompanionUiState.getConfirmPrompt(), 220);
@@ -77,26 +79,24 @@ public final class CompanionHudOverlay {
             int cardH = 44;
             int cx = (sw - cardW) / 2;
             int cy = sh - 68 - cardH;
+            int bg = (th.band() & 0x00FFFFFF) | 0xF0000000;
 
-            ShabaoUiStyle.box(ctx, cx, cy, cardW, cardH, ShabaoUiStyle.PANEL_BG, ShabaoUiStyle.WARNING);
-            ctx.fill(cx + 1, cy + 1, cx + 3, cy + cardH - 1, ShabaoUiStyle.WARNING);
+            ShabaoUiStyle.box(ctx, cx, cy, cardW, cardH, bg, th.outerBorder());
+            ctx.fill(cx + 1, cy + 1, cx + 3, cy + cardH - 1, th.warn());
 
-            ctx.drawText(tr, "⚠ " + title, cx + 7, cy + 5, ShabaoUiStyle.WARNING, false);
-            ctx.drawText(tr, prompt, cx + 7, cy + 16, ShabaoUiStyle.TEXT_PRIMARY, false);
+            ctx.drawText(tr, title, cx + 8, cy + 5, th.warn(), false);
+            ctx.drawText(tr, prompt, cx + 8, cy + 16, th.text(), false);
 
-            // 按键提示徽章
             int ky = cy + 28;
-            ShabaoUiStyle.drawFlatButton(ctx, tr, cx + 7, ky, 44, 12, "Y 同意", -1, -1,
-                    ShabaoUiStyle.SUCCESS_SOFT, ShabaoUiStyle.SUCCESS_SOFT,
-                    ShabaoUiStyle.SUCCESS, ShabaoUiStyle.SUCCESS, 0xFFA6F2B0);
-            ShabaoUiStyle.drawFlatButton(ctx, tr, cx + 56, ky, 44, 12, "N 拒绝", -1, -1,
-                    ShabaoUiStyle.DANGER_SOFT, ShabaoUiStyle.DANGER_SOFT,
-                    ShabaoUiStyle.DANGER, ShabaoUiStyle.DANGER, 0xFFFFB2AD);
+            ShabaoUiStyle.drawSoftPill(ctx, tr, cx + 8, ky, 44, 12, "Y 同意", -1, -1,
+                    th.dark() ? 0x3857AB5A : 0x223E9C45, 0x3857AB5A, th.ok());
+            ShabaoUiStyle.drawSoftPill(ctx, tr, cx + 56, ky, 44, 12, "N 拒绝", -1, -1,
+                    th.dark() ? 0x38EC5353 : 0x22D64545, 0x38EC5353, th.danger());
 
             float prog = CompanionUiState.getConfirmProgress();
             int barW = Math.max(0, Math.round((cardW - 2) * prog));
             if (barW > 0) {
-                ctx.fill(cx + 1, cy + cardH - 2, cx + 1 + barW, cy + cardH - 1, ShabaoUiStyle.WARNING);
+                ctx.fill(cx + 1, cy + cardH - 2, cx + 1 + barW, cy + cardH - 1, th.warn());
             }
         }
     }

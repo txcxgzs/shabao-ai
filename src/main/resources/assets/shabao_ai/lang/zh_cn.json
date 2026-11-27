@@ -1,6 +1,8 @@
 {
   "entity.shabao_ai.companion": "沙包 AI",
   "key.shabao_ai.voice": "按住 V 与 AI 语音对话",
+  "key.shabao_ai.chat": "打开/关闭沙包对话面板",
+  "key.shabao_ai.quick_chat": "打开极简快捷输入条",
   "category.shabao_ai": "沙包 AI 陪伴助手",
 
   "title.shabao_ai.config": "沙包 AI 管理",

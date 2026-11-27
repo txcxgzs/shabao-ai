@@ -1,6 +1,8 @@
 {
   "entity.shabao_ai.companion": "Shabao AI",
   "key.shabao_ai.voice": "Hold to talk to AI",
+  "key.shabao_ai.chat": "Toggle companion chat panel",
+  "key.shabao_ai.quick_chat": "Open quick companion talk bar",
   "key.shabao_ai.config": "Open AI companion settings",
   "category.shabao_ai": "Shabao AI Companion",
   "title.shabao_ai.config": "Shabao AI Manager",
