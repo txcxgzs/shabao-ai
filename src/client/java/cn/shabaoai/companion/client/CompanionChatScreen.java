@@ -386,7 +386,7 @@ public final class CompanionChatScreen extends Screen {
         y += 14;
 
         if (tools.isEmpty()) {
-            for (OrderedText ot : wrapText("当前未连接外部 MCP 工具。可在 config/shabao-ai.json 的 mcpServers 中添加 HTTP 或 stdio 服务。", hw - 24)) {
+            for (OrderedText ot : wrapText("当前未连接外部 MCP 工具。可在右上角设置（MCP 扩展工具页）或 config/shabao-ai.json 中添加 HTTP / stdio 服务。", hw - 24)) {
                 ctx.drawText(this.textRenderer, ot, chatX + 12, y, th.textDim(), false);
                 y += ShabaoUiStyle.LINE_H;
             }

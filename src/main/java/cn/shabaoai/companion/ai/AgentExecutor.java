@@ -288,7 +288,7 @@ public final class AgentExecutor {
         CancelToken bgToken = rt.bindCancelToken(player.getUuid());
         LlmClient.ChatResult result;
         try {
-            result = llm.chat(messages, config.useToolCalling ? buildToolDefinitions() : null, bgToken).join();
+            result = llm.chat(messages, config.useToolCalling ? AgentToolSchemas.buildToolDefinitions() : null, bgToken).join();
         } catch (Exception e) {
             if (bgToken.isCancelled() || (stillCurrent != null && !stillCurrent.getAsBoolean())) {
                 AgentLogger.logInfo("thinkOnce 请求已取消: 玩家=" + name);
@@ -464,7 +464,7 @@ public final class AgentExecutor {
                 messages.add(roleMessage("system", "[后台观察结果]\n" + observation));
             }
         }
-        return llm.chat(messages, config.useToolCalling ? buildToolDefinitions() : null).join();
+        return llm.chat(messages, config.useToolCalling ? AgentToolSchemas.buildToolDefinitions() : null).join();
     }
 
     /**
@@ -1126,7 +1126,7 @@ public final class AgentExecutor {
             CompanionManager.setLiveStatus(player.getUuid(), "思考中…");
             CompanionManager.sendUiEvent(player, cn.shabaoai.companion.net.CompanionUiPayload.safe(
                     "thinking", "步骤" + (step + 1), "", 0));
-            chatFuture = llm.chat(callMessages, config.useToolCalling ? buildToolDefinitions() : null, state.cancelToken());
+            chatFuture = llm.chat(callMessages, config.useToolCalling ? AgentToolSchemas.buildToolDefinitions() : null, state.cancelToken());
         }
 
         return chatFuture.thenCompose(result -> {
@@ -1599,7 +1599,7 @@ public final class AgentExecutor {
         // 【改回】聊天区模式下无覆盖问题：删掉修G 的 actionbar 恢复块
         // （思考进度/生成进度与 todo 进度条都在聊天区，互不覆盖，强制恢复只会重复刷屏）
         return llm.chatStream(messages, onDelta, onReasoning,
-                config.useToolCalling ? buildToolDefinitions() : null, state.cancelToken());
+                config.useToolCalling ? AgentToolSchemas.buildToolDefinitions() : null, state.cancelToken());
     }
 
     private CompletableFuture<String> executeAction(ServerPlayerEntity player,
@@ -1965,7 +1965,7 @@ public final class AgentExecutor {
         net.minecraft.block.BlockState st = world.getBlockState(pos);
         if (!(st.getBlock() instanceof net.minecraft.block.DoorBlock)) {
             return "(" + action.x + "," + action.y + "," + action.z + ") 不是门方块（当前是 "
-                    + idOf(st) + "），无法开关。请先 scan 或 query_block 确认门的坐标。";
+                    + BuildGeometryChecker.idOf(st) + "），无法开关。请先 scan 或 query_block 确认门的坐标。";
         }
         boolean open = action.type == AgentAction.Type.OPEN_DOOR;
         world.setBlockState(pos, st.with(net.minecraft.block.DoorBlock.OPEN, open), 3);
@@ -1994,7 +1994,7 @@ public final class AgentExecutor {
         BlockPos pos = new BlockPos(action.x, action.y, action.z);
         net.minecraft.block.BlockState st = world.getBlockState(pos);
         net.minecraft.block.Block b = st.getBlock();
-        String name = idOf(st);
+        String name = BuildGeometryChecker.idOf(st);
         String at = "（" + action.x + "," + action.y + "," + action.z + "）";
         // 1) 容器型：读取内容（打开箱子 = 看里面有什么）
         if (world.getBlockEntity(pos) instanceof net.minecraft.inventory.Inventory inv) {
@@ -2804,7 +2804,7 @@ public final class AgentExecutor {
         // 熔断让模型收到 [E_IDEMPOTENT]，知道"已执行过"，改发缺失部分。
         // 注意 lastPlanHash/Placed 在执行完成后才更新：上次执行失败（placed=0 是
         // 越界失败而非幂等）时模型重试同计划不被误杀
-        String planHash = stepsHash(steps);
+        String planHash = BuildGeometryChecker.stepsHash(steps);
         if (planHash.equals(state.lastPlanHash().get()) && state.lastPlanPlaced().get() == 0) {
             AgentLogger.logAction(step, "BUILD_PLAN_IDEMPOTENT",
                     "同计划重放且上次 placed=0，已熔断 hash=" + planHash);
@@ -2816,10 +2816,10 @@ public final class AgentExecutor {
         // 再找落在这些层上的装饰块。v12 实测 6 块家具直接铺在地基 y 上，顶面与地板齐平——
         // 工作台/熔炉/箱子/书架全"嵌"进地板，地毯只剩 1/16 厚变黑洞。只警告不自动迁移：
         // LLM 确认建地板就迁就（已按原样放置），同意上移就下一步重放到家具层
-        List<String> furnitureWarnings = detectFurnitureOnFloor(steps);
+        List<String> furnitureWarnings = BuildGeometryChecker.detectFurnitureOnFloor(steps);
         // 【修V/W】床配对检查：单块床已由 expandBeds 自动补齐（按 facing 生成 head+foot，禁一半），
         // checkBedPairs 只兜底 AI 手动放多个床时的朝向错乱/孤床，警告以 bed_warnings 回灌
-        List<String> bedWarnings = checkBedPairs(steps);
+        List<String> bedWarnings = BuildGeometryChecker.checkBedPairs(steps);
         // 【P1-B/P1-C】按 step 分批执行：
         //  - P1-B：不再在放置前整体 recordBuild（否则记忆含从未放置的坐标、且与 actuallyPlace 重复记两遍）
         //  - P1-C：每步单独拿到 placed，只有本 step 真正落地>0 才勾销对应的 todo（不再"全批一刀切"）
@@ -2829,7 +2829,7 @@ public final class AgentExecutor {
         // 坐标都落在自身包围盒的 x/z 边界上（wall=4侧面、box=6面外壳）
         // 【修U-2】只警告不拦截：AI 执意（如故意用家具做墙面）允许放置，
         // 警告以 wall_embed_warnings 字段回灌进结果 JSON，让模型自己判断要不要挪
-        java.util.Set<Long> wallGrid = collectWallGrid(steps);
+        java.util.Set<Long> wallGrid = BuildGeometryChecker.collectWallGrid(steps);
         java.util.Set<Long> warnedEmbed = new java.util.HashSet<>();
         List<String> embeddedWarnings = new ArrayList<>();
         List<String> stepResults = new ArrayList<>();
@@ -2848,7 +2848,7 @@ public final class AgentExecutor {
             // 同样参与嵌墙检查，保证"床嵌进墙"也被 wall_embed_warnings 覆盖
             List<int[]> effOffsets = s.offsets() == null ? new ArrayList<>() : new ArrayList<>(s.offsets());
             List<String> effIds = s.blockIds() == null ? new ArrayList<>() : new ArrayList<>(s.blockIds());
-            expandBeds(effOffsets, effIds);
+            BuildGeometryChecker.expandBeds(effOffsets, effIds);
             // 【夷平】shape=clear 步骤：哨兵 id=#CLEAR#，offsets 存 {x1,y,z1},{x2,y,z2}，
             // 调 clearTerrain 削高夷平（自然地形免确认，非自然方块跳过），不经过普通放置链
             if (effIds.contains("#CLEAR#") && effOffsets.size() >= 2) {
@@ -2865,7 +2865,7 @@ public final class AgentExecutor {
                 for (int i = 0; i < effOffsets.size() && i < effIds.size(); i++) {
                     int[] o = effOffsets.get(i);
                     String id = effIds.get(i);
-                    if (isFurnitureBlock(id) && wallGrid.contains(BlockPos.asLong(o[0], o[1], o[2]))
+                    if (BuildGeometryChecker.isFurnitureBlock(id) && wallGrid.contains(BlockPos.asLong(o[0], o[1], o[2]))
                             && warnedEmbed.add(BlockPos.asLong(o[0], o[1], o[2]))) {
                         embeddedWarnings.add("step「" + stepName + "」的 "
                                 + id.replace("minecraft:", "").split("\\[")[0]
@@ -2881,7 +2881,7 @@ public final class AgentExecutor {
                         // 【B1 勾销粒度修正（P1-C）】只在本 step 成功（placed>0）时，
                         // 用本 step 的名字去匹配 todo——不会再因整批落地 1 个方块而删光所有 todo
                         // 【P3-3】parsePlacedCount 已对 null/非 JSON 返回 0，外层 !contains("玩家取消") 冗余
-                        if (parsePlacedCount(result) > 0) {
+                        if (BuildGeometryChecker.parsePlacedCount(result) > 0) {
                             autoCompleteTodos(state, stepName);
                         }
                         return result;
@@ -2911,7 +2911,7 @@ public final class AgentExecutor {
                 // 【修M】统计本步实际放置材质（blockIds 众数，去掉 air 清障块）
                 JsonObject sb = new JsonObject();
                 sb.addProperty("name", name);
-                sb.addProperty("block_used", mostFrequentBlock(steps.get(i).blockIds()));
+                sb.addProperty("block_used", BuildGeometryChecker.mostFrequentBlock(steps.get(i).blockIds()));
                 stepBlocks.add(sb);
                 if (r != null && r.startsWith("{")) {
                     try {
@@ -3004,460 +3004,13 @@ public final class AgentExecutor {
             // 门内外地面高差 ≤0（不用跳）、门内落脚格头顶空气。失败进结果 JSON 并
             // 把 ok 置 false：box 底面把门内抬 1 格（17:52 案一"进不去"）当场被揭穿，
             // 模型不再看着 ok:true 汇报"建好了"
-            String doorIssue = checkDoorPassability(player.getServerWorld(), steps);
+            String doorIssue = BuildGeometryChecker.checkDoorPassability(player.getServerWorld(), steps);
             if (doorIssue == null) return resJson;
             JsonObject res = com.google.gson.JsonParser.parseString(resJson).getAsJsonObject();
             res.addProperty("door_check", doorIssue);
             res.addProperty("ok", false);
             return res.toString();
         }));
-    }
-
-    /**
-     * 【修O】门通行自检：扫描 build_plan 里的门，模拟门外→门内双向通行。
-     * <ul>
-     *   <li>门两格完整：底/顶门方块都在（未被后续方块覆盖替换）</li>
-     *   <li>门内外地面高差：门槛（门底格 Y）与门外地面顶面之差 > 0 即进不去
-     *       （1 格高差要跳，门洞只有 2 格高跳不进——box 底面把门内抬 1 格的案一）</li>
-     *   <li>门内落脚格头顶 2 格空气：玩家 2 格高，进门不撞头</li>
-     * </ul>
-     * 返回问题描述（null=全部通过）。
-     */
-    private static String checkDoorPassability(ServerWorld world, List<AgentAction.BuildStep> steps) {
-        // 1) 收集门底格 {x,y,z,facing}：从步骤 blockIds 里挑 DoorBlock
-        java.util.Map<Long, net.minecraft.util.math.Direction> doors = new java.util.HashMap<>();
-        for (AgentAction.BuildStep s : steps) {
-            List<int[]> offs = s.offsets();
-            List<String> ids = s.blockIds();
-            if (offs == null || ids == null) continue;
-            for (int i = 0; i < offs.size() && i < ids.size(); i++) {
-                String id = ids.get(i);
-                if (id == null) continue;
-                net.minecraft.block.BlockState st = BlockCodec.parse(id);
-                if (st == null || !(st.getBlock() instanceof net.minecraft.block.DoorBlock)) continue;
-                int[] o = offs.get(i);
-                long key = BlockPos.asLong(o[0], o[1], o[2]);
-                if (doors.containsKey(key)) continue;
-                net.minecraft.util.math.Direction f = st.contains(net.minecraft.block.HorizontalFacingBlock.FACING)
-                        ? st.get(net.minecraft.block.HorizontalFacingBlock.FACING)
-                        : net.minecraft.util.math.Direction.NORTH;
-                doors.put(key, f);
-            }
-        }
-        if (doors.isEmpty()) return null;
-        // 2) 筛底格：下方同列还有门 → 它是上半格，跳过
-        java.util.List<long[]> bottoms = new java.util.ArrayList<>(); // {x, y, z, facingId}
-        for (var e : doors.entrySet()) {
-            BlockPos p = BlockPos.fromLong(e.getKey());
-            if (!doors.containsKey(BlockPos.asLong(p.getX(), p.getY() - 1, p.getZ()))) {
-                bottoms.add(new long[]{p.getX(), p.getY(), p.getZ(), e.getValue().getId()});
-            }
-        }
-        java.util.List<String> issues = new java.util.ArrayList<>();
-        for (long[] d : bottoms) {
-            int dx = (int) d[0], dy = (int) d[1], dz = (int) d[2];
-            net.minecraft.util.math.Direction f = net.minecraft.util.math.Direction.byId((int) d[3]);
-            BlockPos doorBottom = new BlockPos(dx, dy, dz);
-            // ① 门两格完整
-            if (!(world.getBlockState(doorBottom).getBlock() instanceof net.minecraft.block.DoorBlock)
-                    || !(world.getBlockState(doorBottom.up()).getBlock() instanceof net.minecraft.block.DoorBlock)) {
-                issues.add("门 (" + dx + "," + dy + "," + dz + ") 两格不完整——可能被后续方块覆盖或替换");
-                continue;
-            }
-            // ② 门内外地面高差：门槛 = 门底格 Y；门外地面 = 门外格往下找实心顶面
-            // 【修U】门外 = facing 反方向（facing = 玩家从外走进室内的朝向 = 门指向室内）。
-            // 旧代码用 +facing 当门外，把门外算到室内、门内算到室外（20:41 会话
-            // door_check 把 171 压力板当"门内"误报撞头，真正该查的门上方没查）
-            int outsideX = dx - f.getOffsetX(), outsideZ = dz - f.getOffsetZ();
-            int outsideY = findGroundY(world, outsideX, dy - 1, outsideZ);
-            int diff = 0; // 门内地面比门外高几格：>0 需跳着进；0 平地直走；<0 走下坡
-            if (outsideY != Integer.MIN_VALUE) {
-                diff = dy - outsideY;
-                if (diff > 0) {
-                    issues.add("门 (" + dx + "," + dy + "," + dz + ") 门内地面比门外高 " + diff
-                            + " 格（门槛 y=" + dy + "，门外地面 y=" + outsideY + "），进不去——"
-                            + "把室内地板/门槛降到与门外地面同高，或用楼梯/台阶过渡");
-                }
-            }
-            // ③ 门上方第 3 格空气——【修U-4】仅当需要跳跃进门（门内外高差 > 0）才要求：
-            // 平地建房（高差 0）玩家 1.8 格高直走就能过 2 格高门洞：站门槛脚底 dy、
-            // 头顶 dy+1.8，门洞上方墙从 dy+2 起，头顶不碰墙底。无条件要求 3 格高会让
-            // 模型把门上方那格挖成 air，变成"门上挖洞"（21:17 会话实测）。
-            // 高差 > 0 要跳着进门，跳跃时头顶多占约 1 格，才需要 3 格高门洞。
-            if (diff > 0 && !world.getBlockState(new BlockPos(dx, dy + 2, dz)).isAir()) {
-                issues.add("门 (" + dx + "," + dy + "," + dz + ") 门上方 (" + dx + "," + (dy + 2)
-                        + "," + dz + ") 是 " + idOf(world.getBlockState(new BlockPos(dx, dy + 2, dz)))
-                        + "，需要跳跃进门但门洞高度不足——把门洞上方留空（3 格高），"
-                        + "或先消除门内外高差再走平路");
-            }
-        }
-        return issues.isEmpty() ? null : "门通行检查：\n- " + String.join("\n- ", issues);
-    }
-
-    /** 【修O】从 y 往下找最近实心方块顶面的 Y（玩家脚所在 Y），6 格内找不到返回 MIN_VALUE */
-    private static int findGroundY(ServerWorld world, int x, int y, int z) {
-        for (int gy = y; gy > y - 6; gy--) {
-            BlockState s = world.getBlockState(new BlockPos(x, gy, z));
-            if (!s.isAir() && !s.isReplaceable()) return gy + 1;
-        }
-        return Integer.MIN_VALUE;
-    }
-
-    /**
-     * 【修H】build_plan 步骤集内容哈希：拼 name + 全部方块坐标/ID 的内容字符串取 hashCode。
-     *
-     * <p>必须用内容而非 record 引用：BuildStep 的数组字段 toString() 是对象地址
-     * （[I@1a2b3c），每次新建数组地址都不同，用引用哈希会让"同一份计划"每次都
-     * 看起来是新计划，幂等熔断永远不触发。
-     */
-    private static String stepsHash(List<AgentAction.BuildStep> steps) {
-        StringBuilder sb = new StringBuilder();
-        for (AgentAction.BuildStep s : steps) {
-            sb.append(s.name()).append('|');
-            List<int[]> offs = s.offsets();
-            List<String> ids = s.blockIds();
-            if (offs != null) {
-                for (int i = 0; i < offs.size(); i++) {
-                    int[] o = offs.get(i);
-                    sb.append(o[0]).append(',').append(o[1]).append(',').append(o[2]).append(':')
-                            .append(ids != null && i < ids.size() ? ids.get(i) : "?").append(';');
-                }
-            }
-        }
-        return Integer.toHexString(sb.toString().hashCode());
-    }
-
-    /**
-     * 【修M】统计一步的放置材质众数：shape 步骤展开后 blockIds 全是同一材质（众数即它），
-     * blocks 数组步骤取出现最多的那个。air 清障块不计入。
-     */
-    private static String mostFrequentBlock(List<String> blockIds) {
-        if (blockIds == null || blockIds.isEmpty()) return "?";
-        // 【夷平】clear 步骤没有实际材质，直接返回 "clear" 标签
-        if (blockIds.contains("#CLEAR#")) return "clear";
-        // 【v21.2】楼梯步优先回显楼梯方块：spiral/stairwell 每级是 楼梯+支撑块 混合，
-        // 众数可能算出支撑块（oak_planks），AI 被回显误导以为没用 _stairs（日志实锤）
-        for (String id : blockIds) {
-            if (id != null && id.contains("_stairs")) {
-                return id.replace("minecraft:", "").split("\\[")[0];
-            }
-        }
-        java.util.Map<String, Integer> freq = new java.util.HashMap<>();
-        for (String id : blockIds) {
-            String b = id == null ? "?" : id.replace("minecraft:", "");
-            if (b.equals("air")) continue;
-            freq.merge(b, 1, Integer::sum);
-        }
-        if (freq.isEmpty()) return "air";
-        return freq.entrySet().stream()
-                .max(java.util.Map.Entry.comparingByValue())
-                .map(java.util.Map.Entry::getKey).orElse("?");
-    }
-
-    /**
-     * 【P0-M6 修3】检测家具/装饰块是否落在楼板层。
-     *
-     * <p>v12 实测：模型把「放在楼板上面」写成「放在楼板本身那一层」，6 块家具覆盖刚铺的地基。
-     * 检测规则：
-     * <ol>
-     *   <li>楼板层 = 跨所有 step 统计，某 y 层的非装饰实心块数 ≥ 20 且实心度 ≥ 0.7
-     *       （实心度 = 实际块数 / 该层 x×z 包围盒面积，墙是空心环、实心度低，不会误判）</li>
-     *   <li>装饰块（isDecorLike）落在楼板层上 → 警告，给出正确层 Y = 楼板层+1</li>
-     * </ol>
-     * 只警告不自动迁移：LLM 确认建在地板就迁就（方块已按原样放置），同意上移就下一步重放。
-     */
-    private static List<String> detectFurnitureOnFloor(List<AgentAction.BuildStep> steps) {
-        List<String> warnings = new ArrayList<>();
-        if (steps == null || steps.isEmpty()) return warnings;
-        // 1. 统计每个 y 层的非装饰实心块：块数 + x/z 包围盒
-        java.util.Map<Integer, int[]> layerStat = new java.util.HashMap<>(); // y -> {count, minX, maxX, minZ, maxZ}
-        for (var s : steps) {
-            List<int[]> offs = s.offsets();
-            List<String> bids = s.blockIds();
-            if (offs == null) continue;
-            for (int i = 0; i < offs.size() && i < (bids == null ? 0 : bids.size()); i++) {
-                String id = bids.get(i);
-                // 【夷平】#CLEAR# 是哨兵不是方块，不参与楼板层统计
-                if (id == null || id.isBlank() || id.equals("air") || id.equals("minecraft:air")
-                        || id.equals("#CLEAR#")) continue;
-                if (isDecorLike(id)) continue; // 装饰块不算楼板
-                int[] c = offs.get(i);
-                int[] st = layerStat.computeIfAbsent(c[1], k -> new int[]{0, c[0], c[0], c[2], c[2]});
-                st[0]++;
-                st[1] = Math.min(st[1], c[0]); st[2] = Math.max(st[2], c[0]);
-                st[3] = Math.min(st[3], c[2]); st[4] = Math.max(st[4], c[2]);
-            }
-        }
-        // 2. 判定楼板层：块数 ≥ 20 且实心度 ≥ 0.7（墙是空心环，实心度 < 0.5 不会误判）
-        java.util.Set<Integer> floorYs = new java.util.HashSet<>();
-        for (var e : layerStat.entrySet()) {
-            int[] st = e.getValue();
-            if (st[0] < 20) continue;
-            int area = (st[2] - st[1] + 1) * (st[4] - st[3] + 1);
-            if (area <= 0) continue;
-            if ((double) st[0] / area >= 0.7) floorYs.add(e.getKey());
-        }
-        if (floorYs.isEmpty()) return warnings;
-        // 3. 找落在楼板层上的装饰块
-        for (var s : steps) {
-            String stepName = (s.name() == null || s.name().isBlank()) ? "build_plan" : s.name();
-            List<int[]> offs = s.offsets();
-            List<String> bids = s.blockIds();
-            if (offs == null) continue;
-            for (int i = 0; i < offs.size() && i < (bids == null ? 0 : bids.size()); i++) {
-                int[] c = offs.get(i);
-                String id = bids.get(i);
-                if (id == null || !isDecorLike(id)) continue;
-                if (floorYs.contains(c[1])) {
-                    warnings.add("step「" + stepName + "」的 " + id + "@(" + c[0] + "," + c[1] + "," + c[2]
-                            + ") 落在楼板层 y=" + c[1] + "：家具/装饰应放楼板【上面一层】y=" + (c[1] + 1)
-                            + "（即环境快照的 furniture_y，与门同层），否则会嵌进地板。"
-                            + "本次已按你的原样放置（迁就地板）；若同意上移，请下一步用 place 把这些家具重放到 y="
-                            + (c[1] + 1) + "。");
-                }
-            }
-        }
-        return warnings;
-    }
-
-    /** 【P0-M6 修3】是否家具/装饰类方块（薄块/低矮块，不该嵌进地板层） */
-    private static boolean isDecorLike(String id) {
-        if (id == null) return false;
-        String i = id.toLowerCase();
-        return i.contains("carpet") || i.contains("bed") || i.contains("crafting_table")
-                || i.contains("furnace") || i.contains("chest") || i.contains("barrel")
-                || i.contains("bookshelf") || i.contains("torch") || i.contains("lantern")
-                || i.contains("flower_pot") || i.contains("poppy") || i.contains("dandelion")
-                || i.contains("rose_bush") || i.contains("allium") || i.contains("cornflower")
-                || i.contains("lily") || i.contains("tulip") || i.contains("orchid")
-                || i.contains("azalea") || i.contains("bamboo") || i.contains("sugar_cane");
-    }
-
-    /**
-     * 【修U】预计算本计划中"墙线"步骤占用的坐标集（家具嵌墙检测用）。
-     * 墙线步骤特征：所有方块都落在自身包围盒的 x/z 边界上
-     * （wall=4侧面、box=6面外壳、薄墙=整列/整排）。fill 实心/floor 楼板内部有
-     * 非边界格 → 天然排除；单点 shape（door/ladder）占 1 格 → 排除。
-     * 纯家具步骤（床/箱子等只占 1-2 格）几何上也"全在边界上"，先排除避免自报
-     * （它们的嵌墙风险由墙线步骤的坐标集去覆盖，见 executeBuildPlan 命中逻辑）。
-     */
-    private static java.util.Set<Long> collectWallGrid(List<AgentAction.BuildStep> steps) {
-        java.util.Set<Long> grid = new java.util.HashSet<>();
-        if (steps == null || steps.isEmpty()) return grid;
-        for (var s : steps) {
-            List<int[]> offs = s.offsets();
-            List<String> ids = s.blockIds();
-            if (offs == null || offs.isEmpty() || ids == null) continue;
-            // 【夷平】clear 步骤只有两个哨兵角点，不是墙线，排除（否则角点会被误判为墙、家具警告误报）
-            if (ids.contains("#CLEAR#")) continue;
-            // 纯家具步骤排除：2 格床的包围盒恰好是那 2 格，全在边界上，不当作墙线
-            boolean allFurniture = true;
-            for (String id : ids) {
-                if (id == null || !isFurnitureBlock(id)) { allFurniture = false; break; }
-            }
-            if (allFurniture) continue;
-            int minX = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE;
-            int minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
-            for (int[] o : offs) {
-                minX = Math.min(minX, o[0]); maxX = Math.max(maxX, o[0]);
-                minZ = Math.min(minZ, o[2]); maxZ = Math.max(maxZ, o[2]);
-            }
-            // 单点（门/梯子/单格装饰）不算墙线
-            if (minX == maxX && minZ == maxZ) continue;
-            // 全在 x/z 边界 = 墙/外壳类步骤
-            boolean allOnBoundary = true;
-            for (int[] o : offs) {
-                if (o[0] != minX && o[0] != maxX && o[2] != minZ && o[2] != maxZ) {
-                    allOnBoundary = false;
-                    break;
-                }
-            }
-            if (!allOnBoundary) continue;
-            for (int[] o : offs) grid.add(BlockPos.asLong(o[0], o[1], o[2]));
-        }
-        return grid;
-    }
-
-    /** 【修U】家具/装饰类方块：不该嵌进墙格（20:41 chest 占北墙线、red_bed head 占西墙线） */
-    private static boolean isFurnitureBlock(String id) {
-        if (id == null) return false;
-        String i = id.toLowerCase();
-        return i.contains("chest") || i.contains("bed") || i.contains("crafting_table")
-                || i.contains("furnace") || i.contains("smoker") || i.contains("blast_furnace")
-                || i.contains("barrel") || i.contains("bookshelf") || i.contains("lectern")
-                || i.contains("anvil") || i.contains("enchanting_table") || i.contains("brewing_stand")
-                || i.contains("flower_pot") || i.contains("torch") || i.contains("lantern")
-                || i.contains("painting") || i.contains("item_frame") || i.contains("sign")
-                || i.contains("candle");
-    }
-
-    /**
-     * 【修W】床自动补全：Minecraft 用 setblock/代码放床只放 1 格、不会自动生成另一半
-     * （Wiki 明确：玩家右键放置才会自动两格）。这里模拟玩家放置——
-     * AI 只需写一个床坐标（如 "red_bed[facing=south]"），框架按 facing 自动补齐配对的
-     * head+foot 两个方块：目标格 foot、facing 方向 1 格 head；若目标格是 head 则在
-     * facing 反方向补 foot。幂等：期望配对格已存在床时跳过（AI 自己放全 2 格也兼容，
-     * build_plan 与 place 两处调用不会重复扩展）。
-     */
-    private static void expandBeds(List<int[]> offsets, List<String> ids) {
-        if (offsets == null || ids == null || offsets.isEmpty()) return;
-        int n = Math.min(offsets.size(), ids.size());
-        // 收集所有床位置（幂等判断用）
-        java.util.Map<Long, String> partAt = new java.util.HashMap<>();
-        for (int i = 0; i < n; i++) {
-            if (!isBedBlock(ids.get(i))) continue;
-            int[] o = offsets.get(i);
-            partAt.put(BlockPos.asLong(o[0], o[1], o[2]), extractRawProp(ids.get(i), "part"));
-        }
-        List<int[]> addOffsets = new ArrayList<>();
-        List<String> addIds = new ArrayList<>();
-        for (int i = 0; i < n; i++) {
-            String id = ids.get(i);
-            if (!isBedBlock(id)) continue;
-            int[] o = offsets.get(i);
-            String part = partAt.get(BlockPos.asLong(o[0], o[1], o[2]));
-            boolean isHead = "head".equalsIgnoreCase(part);
-            String facing = extractRawProp(id, "facing");
-            if (facing == null || facing.isBlank()) facing = "north";
-            // head 相对 foot 的偏移 = facing 方向（玩家放置：床尾在面前，床头沿 facing 再 1 格）
-            int dx = 0, dz = 0;
-            switch (facing) {
-                case "south" -> dz = 1;
-                case "north" -> dz = -1;
-                case "east" -> dx = 1;
-                case "west" -> dx = -1;
-            }
-            // 期望配对格：当前格是 foot → 补 head @ +facing；当前格是 head → 补 foot @ -facing
-            int needDx = isHead ? -dx : dx;
-            int needDz = isHead ? -dz : dz;
-            long need = BlockPos.asLong(o[0] + needDx, o[1], o[2] + needDz);
-            if (partAt.containsKey(need)) continue; // 已配对（幂等）
-            // 重建干净的补充格 id：丢弃可能存在的 half 等非法属性，统一 [facing=,part=]
-            String base = id;
-            int br = base.indexOf('[');
-            if (br >= 0) base = base.substring(0, br);
-            if (base.startsWith("minecraft:")) base = base.substring("minecraft:".length());
-            addOffsets.add(new int[]{o[0] + needDx, o[1], o[2] + needDz});
-            addIds.add(base + "[facing=" + facing + ",part=" + (isHead ? "foot" : "head") + "]");
-        }
-        if (!addOffsets.isEmpty()) {
-            offsets.addAll(addOffsets);
-            ids.addAll(addIds);
-        }
-    }
-
-    /**
-     * 【修V】床配对检查：床由 part=head（床头）+ part=foot（床尾）两个方块组成，
-     * 两个半块水平相邻 1 格、facing 相同。模型常把门的 half 属性误用到床
-     * （half 不是床属性，BlockCodec 静默忽略 → 两个半块都变默认 part=foot →
-     * 只剩半截床，且 placed 全成功 ok:true 假成功，21:31 会话实测）。
-     * 【修W】单块床已由 expandBeds 自动补齐（不再警告缺 part），本检查只兜底
-     * AI 手动放多个床时的朝向/孤床问题。
-     *
-     * @param steps build_plan 的步骤列表
-     * @return 警告列表（空 = 本次计划没有床或全部正常）
-     */
-    private static List<String> checkBedPairs(List<AgentAction.BuildStep> steps) {
-        List<String> warnings = new ArrayList<>();
-        if (steps == null || steps.isEmpty()) return warnings;
-        // 收集床方块：坐标 -> {rawId, 原始 part 值, 原始 facing 值}
-        java.util.Map<Long, String[]> beds = new java.util.HashMap<>();
-        for (var s : steps) {
-            List<int[]> offs = s.offsets();
-            List<String> ids = s.blockIds();
-            if (offs == null || ids == null) continue;
-            for (int i = 0; i < offs.size() && i < ids.size(); i++) {
-                String id = ids.get(i);
-                if (!isBedBlock(id)) continue;
-                int[] o = offs.get(i);
-                beds.put(BlockPos.asLong(o[0], o[1], o[2]),
-                        new String[]{id, extractRawProp(id, "part"), extractRawProp(id, "facing")});
-            }
-        }
-        if (beds.isEmpty()) return warnings;
-        // ① 配对 + 朝向检查（兜底 AI 手动放多个床；单块床由 expandBeds 自动补，不在此警告）
-        if (beds.size() >= 2) {
-            java.util.Set<Long> paired = new java.util.HashSet<>();
-            for (var e : beds.entrySet()) {
-                BlockPos p = BlockPos.fromLong(e.getKey());
-                String part = e.getValue()[1];
-                String facing = e.getValue()[2];
-                boolean isHead = "head".equalsIgnoreCase(part);
-                // head 相对 foot 的偏移 = facing 方向 → foot 在 head 的 facing 反方向
-                int dx = 0, dz = 0;
-                if ("south".equals(facing)) dz = 1;
-                else if ("north".equals(facing)) dz = -1;
-                else if ("east".equals(facing)) dx = 1;
-                else if ("west".equals(facing)) dx = -1;
-                int needDx = isHead ? -dx : dx;
-                int needDz = isHead ? -dz : dz;
-                long expect = BlockPos.asLong(p.getX() + needDx, p.getY(), p.getZ() + needDz);
-                if (beds.containsKey(expect)) {
-                    // 【修Y】配对必须是 part 互补：foot 期望格是 head、head 期望格是 foot。
-                    // 若期望格是同 part（foot+foot 相邻），不是有效配对 → 走下方警告分支
-                    String expectPart = beds.get(expect)[1];
-                    boolean expectIsHead = "head".equalsIgnoreCase(expectPart);
-                    if (expectIsHead != isHead) {
-                        paired.add(e.getKey());
-                        paired.add(expect);
-                        continue;
-                    }
-                }
-                // 期望格没床：查是否另有相邻床（错位/朝向错）或孤床
-                boolean anyNeighbor = false;
-                for (net.minecraft.util.math.Direction d : net.minecraft.util.math.Direction.Type.HORIZONTAL) {
-                    long nk = BlockPos.asLong(p.getX() + d.getOffsetX(), p.getY(), p.getZ() + d.getOffsetZ());
-                    if (beds.containsKey(nk)) {
-                        anyNeighbor = true;
-                        break;
-                    }
-                }
-                if (anyNeighbor) {
-                    warnings.add("床 @(" + p.getX() + "," + p.getY() + "," + p.getZ() + ") 两个半块排列与 facing 不符："
-                            + "facing=" + (facing == null ? "未写" : facing) + " 时 foot 应在 head 的 facing 反方向 1 格"
-                            + "（如 facing=south → head 在南、foot 在北），当前朝向错乱。"
-                            + "也可以只写一个坐标（如 \"red_bed[facing=south]\"）让框架自动补齐另一半");
-                } else if (!paired.contains(e.getKey())) {
-                    warnings.add("床 @(" + p.getX() + "," + p.getY() + "," + p.getZ() + ") 只有一半（缺配对半块，"
-                            + "也可只写一个坐标让框架自动补齐）");
-                }
-            }
-        }
-        return warnings;
-    }
-
-    /** 【修V】是否床方块（用 BlockState 类型判断，避免误伤 bedrock 等含 "bed" 字样的方块） */
-    private static boolean isBedBlock(String id) {
-        if (id == null) return false;
-        net.minecraft.block.BlockState st = BlockCodec.parse(id);
-        return st != null && st.getBlock() instanceof net.minecraft.block.BedBlock;
-    }
-
-    /** 【修V】从原始方块 ID 的方括号属性里提取指定属性值（未写返回 null） */
-    private static String extractRawProp(String id, String prop) {
-        if (id == null) return null;
-        int b = id.indexOf('[');
-        if (b < 0) return null;
-        int close = id.indexOf(']', b);
-        String props = close > b ? id.substring(b + 1, close) : id.substring(b + 1);
-        for (String pair : props.split(",")) {
-            int eq = pair.indexOf('=');
-            if (eq > 0 && pair.substring(0, eq).trim().equals(prop)) {
-                return pair.substring(eq + 1).trim();
-            }
-        }
-        return null;
-    }
-
-    /** 从 A3 结构化结果 JSON 中解析 placed 数（解析失败返回 0） */
-    private static int parsePlacedCount(String result) {
-        if (result == null || !result.startsWith("{")) return 0;
-        try {
-            return com.google.gson.JsonParser.parseString(result)
-                    .getAsJsonObject().get("placed").getAsInt();
-        } catch (Exception ignored) {
-            return 0;
-        }
     }
 
     /**
@@ -3617,7 +3170,7 @@ public final class AgentExecutor {
         // 框架按 facing 补另一半。幂等扩展（已配对的不会重复补）；复制避免改到 action 内部列表
         List<int[]> effOffsets = offsets == null ? new ArrayList<>() : new ArrayList<>(offsets);
         List<String> effIds = blockIds == null ? new ArrayList<>() : new ArrayList<>(blockIds);
-        expandBeds(effOffsets, effIds);
+        BuildGeometryChecker.expandBeds(effOffsets, effIds);
         if (effOffsets.size() > config.maxBuildBlocks) {
             AgentLogger.logAction(step, "PLACE_REJECTED",
                     "方块数 " + effOffsets.size() + " 超过上限 " + config.maxBuildBlocks);
@@ -3726,7 +3279,7 @@ public final class AgentExecutor {
                 overwritePlayerBuilt++;
                 // 收集被占明细（限 20 条防刷屏）：坐标=当前方块 id
                 if (occupiedCells.size() < 20) {
-                    occupiedCells.add("(" + off[0] + "," + off[1] + "," + off[2] + ")=" + idOf(current));
+                    occupiedCells.add("(" + off[0] + "," + off[1] + "," + off[2] + ")=" + BuildGeometryChecker.idOf(current));
                 }
             }
             validOffsets.add(off);
@@ -3760,113 +3313,6 @@ public final class AgentExecutor {
                     validOffsets, validIds, invalid + outOfBounds, dangerous, occupiedCells);
         }
         return PlacePrepare.direct(validOffsets, validIds, invalid + outOfBounds, dangerous, occupiedCells);
-    }
-
-    /**
-     * 【修N】附着型装饰判定：火把/灯笼/压力板/花盆/梯子。
-     * 这类方块附着在结构格上，若直接覆盖墙体格会在墙上开洞（17:01 第 4 支火把
-     * 压 z=111 南墙格事故）。门和玻璃不算：门是开洞操作、玻璃是透光，保留替换权。
-     */
-    private static boolean isAttachmentDecoration(String blockId) {
-        String b = blockId == null ? "" : blockId.replace("minecraft:", "");
-        return switch (b) {
-            case "torch", "soul_torch", "redstone_torch",
-                 "lantern", "soul_lantern",
-                 "stone_pressure_plate", "heavy_weighted_pressure_plate",
-                 "light_weighted_pressure_plate", "oak_pressure_plate", "spruce_pressure_plate",
-                 "birch_pressure_plate", "jungle_pressure_plate", "acacia_pressure_plate",
-                 "dark_oak_pressure_plate", "mangrove_pressure_plate", "cherry_pressure_plate",
-                 "crimson_pressure_plate", "warped_pressure_plate", "polished_blackstone_pressure_plate",
-                 "flower_pot", "ladder" -> true;
-            default -> false;
-        };
-    }
-
-    /**
-     * 【修R】附着物支撑校验：返回失败原因（null=支撑合格可放）。
-     * <ul>
-     *   <li>立式（torch/压力板/花盆/立式灯笼）：下方一格必须实心顶面</li>
-     *   <li>wall_torch（贴墙火把）：facing 反方向那格必须实心整面——玻璃、门、空气都不合格</li>
-     *   <li>ladder（梯子）：facing 反方向那格必须实心（梯子面朝方向 = 墙→梯子方向，墙在反方向）</li>
-     *   <li>挂式 lantern（hanging=true）：上方一格必须实心（挂天花板）</li>
-     * </ul>
-     * 悬空火把 + ok:true 的假观察根治：执行器不再硬 setBlockState，支撑不合格就大声失败。
-     */
-    private static String attachmentSupportIssue(ServerWorld world, String id,
-                                                 net.minecraft.block.BlockState state,
-                                                 int x, int y, int z) {
-        String b = id == null ? "" : id.replace("minecraft:", "");
-        if (b.endsWith("wall_torch")) {
-            // wall_torch 的 FACING = 火焰朝外方向，支撑墙在反方向
-            net.minecraft.util.math.Direction f = state.contains(net.minecraft.block.WallTorchBlock.FACING)
-                    ? state.get(net.minecraft.block.WallTorchBlock.FACING) : null;
-            if (f != null) {
-                BlockPos sup = new BlockPos(x, y, z).offset(f.getOpposite());
-                BlockState s = world.getBlockState(sup);
-                if (!isSolidSupport(s)) {
-                    return "(" + x + "," + y + "," + z + ") wall_torch 背后 ("
-                            + sup.getX() + "," + sup.getY() + "," + sup.getZ() + ") 是 "
-                            + idOf(s) + "，非实心支撑（玻璃/门/空气不行）——贴实心原木墙，或改立式火把放地板上";
-                }
-            }
-        } else if (b.equals("ladder")) {
-            // ladder 的 FACING = 梯子面朝方向（墙→梯子方向），支撑墙在反方向
-            net.minecraft.util.math.Direction f = state.contains(net.minecraft.block.LadderBlock.FACING)
-                    ? state.get(net.minecraft.block.LadderBlock.FACING) : null;
-            if (f != null) {
-                BlockPos sup = new BlockPos(x, y, z).offset(f.getOpposite());
-                BlockState s = world.getBlockState(sup);
-                if (!isSolidSupport(s)) {
-                    return "(" + x + "," + y + "," + z + ") 梯子背后 (" + sup.getX() + ","
-                            + sup.getY() + "," + sup.getZ() + ") 是 " + idOf(s)
-                            + "，非实心支撑——梯子必须贴实心墙（原木/石砖）";
-                }
-            }
-        } else if (b.equals("lantern") || b.equals("soul_lantern")) {
-            // 灯笼可挂天花板（hanging）或放地上：hanging → 上方实心；否则下方实心
-            if (state.contains(net.minecraft.block.LanternBlock.HANGING)
-                    && state.get(net.minecraft.block.LanternBlock.HANGING)) {
-                BlockState sup = world.getBlockState(new BlockPos(x, y + 1, z));
-                if (!isSolidSupport(sup)) {
-                    return "(" + x + "," + y + "," + z + ") 挂式灯笼上方 (" + x + ","
-                            + (y + 1) + "," + z + ") 是 " + idOf(sup) + "，非实心——挂不了天花板";
-                }
-            } else {
-                BlockState below = world.getBlockState(new BlockPos(x, y - 1, z));
-                if (!isSolidSupport(below)) {
-                    return "(" + x + "," + y + "," + z + ") 灯笼下方 (" + x + "," + (y - 1)
-                            + "," + z + ") 是 " + idOf(below) + "，非实心——放实心方块上";
-                }
-            }
-        } else {
-            // 立式火把/压力板/花盆：下方必须实心顶面
-            BlockState below = world.getBlockState(new BlockPos(x, y - 1, z));
-            if (!isSolidSupport(below)) {
-                return "(" + x + "," + y + "," + z + ") " + b + " 下方 (" + x + "," + (y - 1)
-                        + "," + z + ") 是 " + idOf(below) + "，非实心——改放实心地板/方块上";
-            }
-        }
-        return null;
-    }
-
-    /** 【修R】实心支撑判定：非空气且不透明（玻璃不透明=false、门=false、空气=false，全被排除） */
-    private static boolean isSolidSupport(BlockState s) {
-        return s != null && !s.isAir() && s.isOpaque();
-    }
-
-    /** 【修R】方块 ID 短名（去 minecraft: 前缀），空气返回 air */
-    private static String idOf(BlockState s) {
-        if (s == null || s.isAir()) return "air";
-        var id = net.minecraft.registry.Registries.BLOCK.getId(s.getBlock());
-        return id == null ? "?" : id.getPath();
-    }
-
-    /** 【P1-2】方块 ID 字符串短名：剥 minecraft: 前缀与 [facing=…] 属性段（如 quartz_stairs） */
-    private static String shortBlockId(String id) {
-        String s = id == null ? "" : id;
-        int br = s.indexOf('[');
-        if (br >= 0) s = s.substring(0, br);
-        return s.startsWith("minecraft:") ? s.substring("minecraft:".length()) : s;
     }
 
     private String actuallyPlace(ServerPlayerEntity player, PlacePrepare prepare,
@@ -3910,12 +3356,12 @@ public final class AgentExecutor {
             // 已放置的坐标（本步还没登记）——火把压墙格导致"墙上开洞"（17:01 第 4 支火把
             // 把 z=111 南墙格替换掉、火把立在地基沿上）的根治。门和玻璃是开洞操作，
             // 不在拦截名单，保留替换权
-            if (isAttachmentDecoration(id) && sessionState.selfPlaced().contains(
+            if (BuildGeometryChecker.isAttachmentDecoration(id) && sessionState.selfPlaced().contains(
                     BlockPos.asLong(off[0], off[1], off[2]))) {
                 // 【修Q】文案三处修正：①说清该格是什么方块（模型当场就能发现 box 偷偷铺了
                 // 地板）；②给具体建议坐标 + 正确 y（地板上面一格 = 该格 y+1）；③删掉
                 // 误导的"放室内地板"——模型字面执行把火把放到 -60 地板层又被全拦（17:52 二幕）
-                String occId = idOf(world.getBlockState(new BlockPos(off[0], off[1], off[2])));
+                String occId = BuildGeometryChecker.idOf(world.getBlockState(new BlockPos(off[0], off[1], off[2])));
                 skipped++;
                 failures.add("(" + off[0] + "," + off[1] + "," + off[2] + ") 该格已有你放置的 "
                         + occId + "（附着装饰不能压方块），已跳过。改放地板上面一格，如 ("
@@ -3928,8 +3374,8 @@ public final class AgentExecutor {
             // 【修T】只对附着型装饰执行——19:02 会话小屋建不完整的根因：本检查曾无条件执行，
             // 铁门上半（下方是门，两格堆叠合法）、玻璃堆叠、fill 屋顶（悬空楼板下方是室内空气）
             // 全被"下方必须实心"误杀，模型修三轮（floor/填窗洞/scan）全部 placed=0
-            if (isAttachmentDecoration(id)) {
-                String supportIssue = attachmentSupportIssue(world, id, state, off[0], off[1], off[2]);
+            if (BuildGeometryChecker.isAttachmentDecoration(id)) {
+                String supportIssue = BuildGeometryChecker.attachmentSupportIssue(world, id, state, off[0], off[1], off[2]);
                 if (supportIssue != null) {
                     skipped++;
                     failures.add(supportIssue);
@@ -3990,7 +3436,7 @@ public final class AgentExecutor {
                     // 【P1-2】带原因（不再静默）：告诉 AI 这格已经是目标方块，不是放不上
                     if (skipReasons.size() < 5) {
                         skipReasons.add("(" + off[0] + "," + off[1] + "," + off[2]
-                                + ") 已是 " + shortBlockId(id) + "（状态相同，已存在，无需重复放置）");
+                                + ") 已是 " + BuildGeometryChecker.shortBlockId(id) + "（状态相同，已存在，无需重复放置）");
                     }
                     continue;
                 }
@@ -4075,381 +3521,6 @@ public final class AgentExecutor {
             catch (Exception e) { future.completeExceptionally(e); }
         });
         return future;
-    }
-
-    /**
-     * 【第1批】构建 OpenAI tool calling 的工具定义数组。
-     *
-     * <p>11 个动作变成 tools 数组，schema 里的 enum/required 天然消灭一半几何错误。
-     * 与提示词里的动作说明一一对应，模型通过结构化参数调用而非散文 JSON。
-     * 缓存性不退化：tools 数组和 system 一样吃前缀缓存。
-     */
-    private static com.google.gson.JsonArray buildToolDefinitions() {
-        com.google.gson.JsonArray tools = new com.google.gson.JsonArray();
-        // scan
-        tools.add(tool("scan", "扫描周围环境（方块分布、生物、危险源）", obj(
-                "type", "object",
-                "properties", obj(
-                        "x", num("世界坐标 X"), "y", num("世界坐标 Y"), "z", num("世界坐标 Z"),
-                        "radius", num("扫描半径（最大32）")
-                ),
-                "required", arr("x", "y", "z")
-        )));
-        // query
-        tools.add(tool("query", "查询环境快照（你的位置、地面基准、附近建筑）", obj("type", "object", "properties", new JsonObject())));
-        // query_block
-        tools.add(tool("query_block", "查询方块百科（用途、属性、放置规则）", obj(
-                "type", "object",
-                "properties", obj("block_id", str("方块ID如 oak_door")),
-                "required", arr("block_id")
-        )));
-        // query_building
-        tools.add(tool("query_building", "查询建筑教程。有效ID：stairwell、spiral_mining、branch_mining、cozy_house；"
-                + "楼梯模板ID：stairwell_3x3_switchback、stairwell_2x2_spiral、stairs_straight_wall、ladder_shaft_1x1", obj(
-                "type", "object",
-                "properties", obj("building_id", str("建筑ID如 stairwell")),
-                "required", arr("building_id")
-        )));
-        // 可检索情景记忆：先 summary/normal 找 episode_id，再用 memory_ids + full 下钻原始事件
-        tools.add(tool("recall", "检索跨会话情景记忆。支持自然语言、时间范围、事件类型；先粗查再用 memory_ids 下钻。", obj(
-                "type", "object",
-                "properties", obj(
-                        "query", str("要回忆的情景，如 上次在矿洞里为什么停下来"),
-                        "time", obj("type", "object", "description",
-                                "时间过滤：last(如30m/2h/3d)、around、window、from、to，可组合"),
-                        "types", obj("type", "array", "items", obj("type", "string", "enum", arr(
-                                "USER_MESSAGE", "AI_REPLY", "GOAL_SET", "GOAL_CHANGED", "GOAL_CANCELLED",
-                                "GOAL_COMPLETED", "GOAL_FAILED",
-                                "SKILL_STARTED", "SKILL_STOPPED", "ACTION", "ACTION_FAILED", "WORLD_EVENT",
-                                "DANGER", "PLAYER_HURT", "OBSERVATION", "WAIT_STARTED", "WAIT_ENDED",
-                                "DIMENSION_CHANGED", "COGNITION_DECISION", "COURTSHIP_PROGRESS",
-                                "RELATIONSHIP_CHANGED", "INTERACTION_STARTED", "INTERACTION_COMPLETED",
-                                "INTERACTION_CANCELLED", "INTERACTION_FAILED"))),
-                        "detail", obj("type", "string", "enum", arr("summary", "normal", "full")),
-                        "limit", num("最多返回条数，1~100"),
-                        "memory_ids", obj("type", "array", "items", str("上一轮返回的 episode_id"))
-                )
-        )));
-        // place
-        tools.add(tool("place", "放置一批方块（精细部件用）", obj(
-                "type", "object",
-                // 【修A】items 必须是 schema 对象，空数组 [] 非法 → 端点 400！blocks 是 [[x,y,z,"id"],...]，
-                // 元素是数组，用最宽容的 {} 让模型自由发挥（执行层会严格校验）
-                "properties", obj("blocks", obj("type", "array", "description",
-                        "[[x,y,z,\"id\"],...]。床只写一个坐标（床尾）如 \"red_bed[facing=south]\"，床头自动朝 facing 方向延伸 1 格", "items", new JsonObject())),
-                "required", arr("blocks")
-        )));
-        // build_plan
-        tools.add(tool("build_plan", "批量建造（推荐）。steps数组每项可用shape指令或blocks数组", obj(
-                "type", "object",
-                // 【修A】同上：steps 元素是对象，items 必须是 schema 对象而非空数组
-                // 【修M】给 steps 元素定义真属性 + 写明 shape 材质键：block。
-                // 旧 schema 是空 {}，模型只能猜材质键：v15 猜 "block"（错）、v16 猜 "blocks"（错），
-                // 读不到就静默默认 stone → 规划橡木屋、盖出石头屋。现在 schema 直接告诉它
-                "properties", obj("steps", obj("type", "array", "description", "建造步骤数组", "items", obj(
-                        "type", "object",
-                        "properties", obj(
-                                "name", obj("type", "string", "description", "步骤名（如 砌外墙）"),
-                                "shape", obj("type", "string", "description",
-                                        "fill=实心填充(地基/楼板/屋顶) / wall=空心墙(砌墙用它) / "
-                                        + "box=6面外壳(含底面+顶面，仅密封箱体用) / floor=楼板留洞(必须显式传hx1/hz1/hx2/hz2洞口) / "
-                                        + "clear=削高+填平低洼(x1,z1,x2,z2矩形，y可选=目标高度，缺省自动取地表中位数；高于的削掉、低于的填土到同一水平) / "
-                                        + "door=门(facing和block必填，门前1格自动清障) / stairs=直线楼梯(facing必填) / "
-                                        + "spiral=2×2紧凑螺旋楼梯(x,y,z,height，等价 stairwell style=spiral) / "
-                                        + "stairwell=语义楼梯(from_y/to_y/style，必须传x1/z1=楼梯井角) / ladder=梯子(facing=墙反方向)"),
-                                "x1", num("世界坐标X起点"), "y1", num("世界坐标Y起点"), "z1", num("世界坐标Z起点"),
-                                "x2", num("世界坐标X终点"), "y2", num("世界坐标Y终点"), "z2", num("世界坐标Z终点"),
-                                "x", num("spiral 世界坐标X"), "y", num("spiral/clear 世界坐标Y"), "z", num("spiral 世界坐标Z"),
-                                "height", num("spiral/ladder/stairs 高度或级数"), "count", num("stairs 直线段级数"),
-                                "hx1", num("floor 洞口X起点"), "hz1", num("floor 洞口Z起点"),
-                                "hx2", num("floor 洞口X终点"), "hz2", num("floor 洞口Z终点"),
-                                "block", obj("type", "string", "description",
-                                        "shape 步骤的材质 ID（唯一权威键，如 oak_planks / oak_log / glass）"),
-                                "blocks", obj("type", "array", "description",
-                                        "精细放置 [[x,y,z,\"id\"],...]（门窗/楼梯/装饰用；shape 步骤不要用此键）。"
-                                        + "床只写一个坐标（床尾）+ 朝向如 \"red_bed[facing=south]\"，床头自动朝 facing 方向延伸 1 格",
-                                        "items", new JsonObject()),
-                                "facing", obj("type", "string", "description", "朝向：north/east/south/west"),
-                                "hinge", obj("type", "string", "enum", arr("left", "right"), "description", "door 门轴侧"),
-                                "style", obj("type", "string", "description", "stairwell 风格：spiral/switchback/straight（straight 需 facing 指定上行方向）"),
-                                "inner", num("stairwell 内空尺寸，只能2或3"),
-                                "from_y", num("楼梯起始楼板Y"), "to_y", num("楼梯到达楼板Y"),
-                                "target_y", num("ladder 目标楼板Y"),
-                                "path", obj("type", "array", "description", "stairs 多段路径；首段含x/y/z/facing/count，后续段含facing/count", "items", obj("type", "object"))
-                        )
-                ))),
-                "required", arr("steps")
-        )));
-        // walk
-        tools.add(tool("walk", "走向某处（同步等待到达/卡住/超时）", obj(
-                "type", "object",
-                "properties", obj(
-                        "x", num("世界坐标X（坐标模式）"), "y", num("世界坐标Y"), "z", num("世界坐标Z"),
-                        "floor", num("楼层号（楼层模式，如2=前往2楼）")
-                )
-        )));
-        // plan
-        tools.add(tool("plan", "任务规划（生成todo列表给玩家看）", obj(
-                "type", "object",
-                "properties", obj("todos", obj("type", "array", "items", str("步骤描述"))),
-                "required", arr("todos")
-        )));
-        // command
-        tools.add(tool("command", "执行MC指令（旧版自由指令，安全白名单限制）", obj(
-                "type", "object",
-                "properties", obj("cmd", str("指令内容（不带/）")),
-                "required", arr("cmd")
-        )));
-        // 【第2批】command 拆分参数化工具：各带 schema，减少格式错误；tp_player 需真人确认
-        tools.add(tool("give", "给玩家物品", obj(
-                "type", "object",
-                "properties", obj("item", str("物品ID如 diamond"), "count", num("数量 1~64")),
-                "required", arr("item")
-        )));
-        tools.add(tool("set_time", "设置时间", obj(
-                "type", "object",
-                "properties", obj("time", obj("type", "string", "enum", arr("day", "night"))),
-                "required", arr("time")
-        )));
-        tools.add(tool("set_weather", "设置天气", obj(
-                "type", "object",
-                "properties", obj("weather", obj("type", "string", "enum", arr("clear", "rain", "thunder"))),
-                "required", arr("weather")
-        )));
-        tools.add(tool("effect", "给玩家药水效果", obj(
-                "type", "object",
-                "properties", obj("effect", str("效果ID如 speed"), "seconds", num("时长秒"), "amplifier", num("等级")),
-                "required", arr("effect")
-        )));
-        tools.add(tool("kill_type", "清除指定类型怪物", obj(
-                "type", "object",
-                "properties", obj("type", str("怪物英文ID如 zombie"), "distance", num("半径 1~64")),
-                "required", arr("type")
-        )));
-        tools.add(tool("tp_self", "传送自己到坐标（不打断玩家）", obj(
-                "type", "object",
-                "properties", obj("x", num("X"), "y", num("Y"), "z", num("Z")),
-                "required", arr("x", "y", "z")
-        )));
-        tools.add(tool("tp_player", "传送玩家到坐标（打断玩家操作，需玩家确认）", obj(
-                "type", "object",
-                "properties", obj("x", num("X"), "y", num("Y"), "z", num("Z")),
-                "required", arr("x", "y", "z")
-        )));
-        // 【locate_structure】定位最近结构：enum 锁死结构类型，映射成 locate structure 指令
-        // （executeCommand 有同集合正向校验，command 直发 locate 会被拦，本工具是唯一通道）
-        tools.add(tool("locate_structure", "定位最近的结构（村庄/要塞/海底神殿/林地府邸/远古城市/试炼密室/废弃矿井/废弃传送门），返回坐标与距离", obj(
-                "type", "object",
-                "properties", obj("structure", obj("type", "string", "enum",
-                        arr("village", "stronghold", "monument", "mansion", "ancient_city",
-                                "trial_chambers", "mineshaft", "ruined_portal"),
-                        "description", "结构类型")),
-                "required", arr("structure")
-        )));
-        // verify_path
-        tools.add(tool("verify_path", "检查两层楼板间的3D可达性", obj(
-                "type", "object",
-                "properties", obj(
-                        "from_floor", num("起点楼层"), "to_floor", num("终点楼层"),
-                        "from_x", num("起点X"), "from_y", num("起点Y"), "from_z", num("起点Z"),
-                        "to_x", num("终点X"), "to_y", num("终点Y"), "to_z", num("终点Z")
-                )
-        )));
-        // 【v21.7】开门/关门：走到门前开门通行、走完关门，不要把门方块替换/拆除
-        tools.add(tool("open_door", "打开指定坐标的门（切换门方块 open=true，上下两格同步）", obj(
-                "type", "object",
-                "properties", obj("x", num("门的方块坐标X"), "y", num("门下半格Y"), "z", num("门的方块坐标Z")),
-                "required", arr("x", "y", "z")
-        )));
-        tools.add(tool("close_door", "关闭指定坐标的门（切换门方块 open=false，上下两格同步）", obj(
-                "type", "object",
-                "properties", obj("x", num("门的方块坐标X"), "y", num("门下半格Y"), "z", num("门的方块坐标Z")),
-                "required", arr("x", "y", "z")
-        )));
-        // 【v21.7】通用交互：箱子/按钮/拉杆/活板门/栅栏门等
-        tools.add(tool("interact", "与方块交互（自动按类型处理）：箱子/桶/熔炉等容器=读取内容；门/活板门/栅栏门=切换开合；拉杆=切换；按钮=按下触发红石", obj(
-                "type", "object",
-                "properties", obj("x", num("目标方块X"), "y", num("目标方块Y"), "z", num("目标方块Z")),
-                "required", arr("x", "y", "z")
-        )));
-        // 【Task 4】agent-runtime 扩展：目标/技能/等待/说话 7 个新工具（LLM 结构化调用）
-        // 【P1-Schema 统一】enum 必须与 Prompt 的 goal 类型一致：follow/build/mine_assist/
-        // companion/explore 五种全给，否则"陪我随便玩"时模型想 set_goal(companion) 会被
-        // schema 判非法而改走别的路径。
-        tools.add(tool("set_goal", "设定常驻目标（follow=跟随玩家 / build=建造 / mine_assist=挖矿协助 / companion=自由陪伴 / explore=探索），设定后本地技能自动执行，不再一步步调你", obj(
-                "type", "object",
-                "properties", obj(
-                        "type", obj("type", "string", "enum",
-                                arr("follow", "build", "mine_assist", "companion", "explore"),
-                                "description", "目标类型"),
-                        "params", obj("type", "object", "description", "可选目标参数（按目标类型附加）")
-                ),
-                "required", arr("type")
-        )));
-        tools.add(tool("cancel_goal", "彻底取消当前目标，立即停止目标关联跟随并释放目标技能；不会自动恢复默认跟随", obj(
-                "type", "object",
-                "properties", new JsonObject()
-        )));
-        tools.add(tool("start_skill", "启动技能（如 torch_place 自动插火把）", obj(
-                "type", "object",
-                "properties", obj("skill", str("技能ID，如 torch_place")),
-                "required", arr("skill")
-        )));
-        tools.add(tool("stop_skill", "停止正在运行的技能", obj(
-                "type", "object",
-                "properties", obj("skill", str("技能ID，如 torch_place")),
-                "required", arr("skill")
-        )));
-        tools.add(tool("wait", "进入等待状态，指定秒数后唤醒；不阻塞服务器线程", obj(
-                "type", "object",
-                "properties", obj(
-                        "seconds", num("等待秒数（必须>0）"),
-                        "reason", str("等待原因（可选）")
-                ),
-                "required", arr("seconds")
-        )));
-        tools.add(tool("wait_until", "等待某个条件满足或超时（如 player_distance>5）", obj(
-                "type", "object",
-                "properties", obj(
-                        "condition", str("条件表达式，如 player_distance>5"),
-                        "timeout", num("超时秒数（缺省30）")
-                ),
-                "required", arr("condition")
-        )));
-        tools.add(tool("speak", "直接对玩家说话（不结束任务）。想对玩家说话时优先用 speak 或 finish.reply", obj(
-                "type", "object",
-                "properties", obj("text", str("要说的话")),
-                "required", arr("text")
-        )));
-        // 【Cognition】认知策略：长期任务"大脑什么时候再想"（与 Skill 正交）
-        tools.add(tool("set_cognition", "设置当前目标的认知策略（决定你隔多久重新观察/思考一次）。"
-                + "local=基本不主动思考（纯跟随/自动火把）；event=只有事件才思考（建筑执行/等待）；"
-                + "adaptive=事件+约8~30秒自检（陪挖矿/探索）；active=约4~15秒持续认知（自由陪伴/一起冒险）。"
-                + "开放式目标（自由探索/陪伴）框架会强制至少 adaptive，防止你偷懒成纯跟随；"
-                + "具体间隔由框架硬性限制，你只需选模式，不要试图指定频率", obj(
-                "type", "object",
-                "properties", obj(
-                        "mode", obj("type", "string", "enum", arr("local", "event", "adaptive", "active"), "description", "认知模式")
-                ),
-                "required", arr("mode")
-        )));
-        tools.add(tool("schedule_think", "预约下次主动思考的时间（不改变策略本身）。"
-                + "比如'我过 12 秒再看看这个洞穴'", obj(
-                "type", "object",
-                "properties", obj("after", num("多少秒后再次思考（>0）")),
-                "required", arr("after")
-        )));
-        // 【长期目标语义】complete_goal：显式结束长期目标（区别于 finish 只结束本轮思考）
-        tools.add(tool("complete_goal", "结束当前长期目标（不再常驻）。"
-                + "与 finish 的区别：finish 只结束本轮思考、目标保持运行；"
-                + "只有目标确实完成（如建筑完工、陪伴自然结束）时用 complete_goal；玩家取消任务时用 cancel_goal。"
-                + "结束语无需传：GOAL_DONE 会自动唤醒你总结收尾", obj(
-                "type", "object",
-                "properties", obj()
-        )));
-        // 【Fast Path 退场】pause_goal / resume_wait：取代旧关键词 interrupt/恢复
-        tools.add(tool("pause_goal", "暂停当前目标，进入等待玩家状态（停止跟随与动作）。"
-                + "当玩家表达'先别/等一下/在这等我'等【暂时中断、之后还可能继续】的意思时调用；"
-                + "与 cancel_goal 的区别：pause 保留目标，之后可用 resume_wait 或新指令恢复；"
-                + "与 wait 的区别：wait 是定时等待（到点自动恢复），pause 是无限期等待玩家发话", obj(
-                "type", "object",
-                "properties", obj()
-        )));
-        tools.add(tool("resume_wait", "恢复等待中的目标（玩家说'行了/继续吧/我回来了/不用等了'等【恢复指令】时调用）。"
-                + "会恢复跟随、恢复认知循环。没有等待中的目标时无副作用", obj(
-                "type", "object",
-                "properties", obj()
-        )));
-        tools.add(tool("relationship", "管理长期关系状态（与当前Goal正交）。"
-                + "玩家本轮明确表达想发展伴侣关系时先调用 pursue_partner；每个独立玩家回合最多累计一次，"
-                + "至少多次相处和表达达到框架门槛后才可调用 accept_partner。"
-                + "绝不能在同一轮重复调用刷次数，也不能因一次表白直接接受。"
-                + "end_partner/update_names/update_interaction_settings 也只响应玩家当前消息，后台思考不能擅自改变关系或权限", obj(
-                "type", "object",
-                "properties", obj(
-                        "action", obj("type", "string", "enum", arr(
-                                "pursue_partner", "accept_partner", "end_partner", "update_names",
-                                "update_interaction_settings")),
-                        "player_nickname", str("可选：AI以后对玩家使用的称呼，只有update_names读取"),
-                        "companion_nickname", str("可选：玩家对AI使用的称呼，只有update_names读取"),
-                        "interaction_policy", obj("type", "string", "enum", arr(
-                                "OFF", "PLAYER_ONLY", "ASK_FIRST", "AUTONOMOUS"),
-                                "description", "只有update_interaction_settings读取"),
-                        "initiative", obj("type", "string", "enum", arr("LOW", "NORMAL", "HIGH"),
-                                "description", "只有update_interaction_settings读取")
-                ),
-                "required", arr("action")
-        )));
-        tools.add(tool("social_interaction", "与所属玩家进行真实的身体互动。"
-                + "hold_hand 会并排同向牵手约5秒后自然松开，release_hand 可提前松手；hug/kiss 会自动靠近、对齐、完成并恢复。"
-                + "玩家要求停止当前任意互动时使用 cancel_interaction，不需要先判断当前互动类型。"
-                + "只在 PARTNER 关系中使用；Runtime 会强制执行玩家的 OFF/PLAYER_ONLY/ASK_FIRST/AUTONOMOUS 权限。"
-                + "动作可以静默完成，不要每次配固定台词，也不要强制玩家镜头或移动", obj(
-                "type", "object",
-                "properties", obj(
-                        "action", obj("type", "string", "enum", arr(
-                                "hold_hand", "release_hand", "hug", "kiss", "cancel_interaction"))
-                ),
-                "required", arr("action")
-        )));
-        // 动态合入外部 MCP 服务工具
-        JsonArray mcpTools = cn.shabaoai.companion.ai.mcp.McpClientManager.get().buildOpenAiToolDefinitions();
-        for (int i = 0; i < mcpTools.size(); i++) {
-            tools.add(mcpTools.get(i));
-        }
-        // finish
-        tools.add(tool("finish", "结束本轮思考并可回复玩家；不会结束长期目标", obj(
-                "type", "object",
-                "properties", obj("reply", str("对玩家说的话"))
-        )));
-        return tools;
-    }
-
-    /** 构建单个工具定义对象 */
-    private static JsonObject tool(String name, String desc, JsonObject params) {
-        JsonObject t = new JsonObject();
-        t.addProperty("type", "function");
-        JsonObject fn = new JsonObject();
-        fn.addProperty("name", name);
-        fn.addProperty("description", desc);
-        fn.add("parameters", params);
-        t.add("function", fn);
-        return t;
-    }
-
-    /** 快速构建 JSON 对象（key1, val1, key2, val2, ...） */
-    private static JsonObject obj(Object... kv) {
-        JsonObject o = new JsonObject();
-        for (int i = 0; i + 1 < kv.length; i += 2) {
-            String k = (String) kv[i];
-            Object v = kv[i + 1];
-            if (v instanceof String s) o.addProperty(k, s);
-            else if (v instanceof Number n) o.addProperty(k, n);
-            else if (v instanceof Boolean b) o.addProperty(k, b);
-            else if (v instanceof JsonObject jo) o.add(k, jo);
-            else if (v instanceof JsonArray ja) o.add(k, ja);
-        }
-        return o;
-    }
-
-    /** 快速构建字符串类型 schema */
-    private static JsonObject str(String desc) {
-        return obj("type", "string", "description", desc);
-    }
-
-    /** 快速构建数字类型 schema */
-    private static JsonObject num(String desc) {
-        return obj("type", "integer", "description", desc);
-    }
-
-    /** 快速构建数组 */
-    private static JsonArray arr(Object... items) {
-        JsonArray a = new JsonArray();
-        for (Object item : items) {
-            if (item instanceof String s) a.add(s);
-            else if (item instanceof JsonObject jo) a.add(jo);
-        }
-        return a;
     }
 
     private static JsonObject roleMessage(String role, String content) {

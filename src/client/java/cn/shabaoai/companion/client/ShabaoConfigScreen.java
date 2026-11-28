@@ -17,14 +17,25 @@
 
 package cn.shabaoai.companion.client;
 
+import cn.shabaoai.companion.ShabaoAiMod;
+import cn.shabaoai.companion.ai.mcp.McpClientManager;
 import cn.shabaoai.companion.config.ModConfig;
 import me.shedaniel.clothconfig2.api.ConfigBuilder;
 import me.shedaniel.clothconfig2.api.ConfigCategory;
 import me.shedaniel.clothconfig2.api.ConfigEntryBuilder;
+import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.Screen;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.text.Text;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * 统一的配置屏构建器，使用 Cloth Config API 实现。
@@ -55,6 +66,7 @@ public final class ShabaoConfigScreen {
         final String llmKey = "category.shabao_ai.llm";
         final String speechKey = "category.shabao_ai.speech";
         final String gameKey = "category.shabao_ai.game";
+        final String mcpKey = "category.shabao_ai.mcp";
 
         // 用于在 setSavingRunnable 中暂存最新值的容器
         Holder holder = new Holder();
@@ -82,6 +94,11 @@ public final class ShabaoConfigScreen {
         holder.allowSurvival = original.allowSurvivalBuilding;
         holder.affectionParticles = original.affectionParticles;
         holder.effort = EffortLevel.fromString(original.reasoningEffort);
+        if (original.mcpServers != null) {
+            for (ModConfig.McpServer srv : original.mcpServers) {
+                if (srv != null) holder.mcpDrafts.add(new McpDraft(srv));
+            }
+        }
 
         ConfigBuilder builder = ConfigBuilder.create()
                 .setParentScreen(parent)
@@ -100,6 +117,9 @@ public final class ShabaoConfigScreen {
 
         ConfigCategory game = builder.getOrCreateCategory(text(gameKey, "游戏行为"));
         buildGameCategory(game, eb, holder);
+
+        ConfigCategory mcp = builder.getOrCreateCategory(text(mcpKey, "MCP 扩展工具"));
+        buildMcpCategory(mcp, eb, holder);
 
         builder.setSavingRunnable(() -> persist(holder, original));
 
@@ -297,6 +317,73 @@ public final class ShabaoConfigScreen {
                 .build());
     }
 
+    private static void buildMcpCategory(ConfigCategory cat, ConfigEntryBuilder eb, Holder h) {
+        cat.addEntry(eb.startTextDescription(text("desc.shabao_ai.mcpIntro",
+                "在这里管理外部 MCP (Model Context Protocol) 服务。保存后会自动重连启用中的服务并刷新对话侧边栏的工具数。"))
+                .build());
+
+        for (int i = 0; i < h.mcpDrafts.size(); i++) {
+            McpDraft d = h.mcpDrafts.get(i);
+            cat.addEntry(eb.startTextDescription(Text.literal("—— MCP #" + (i + 1) + ": " + d.name + " ——"))
+                    .build());
+            cat.addEntry(eb.startBooleanToggle(text("field.shabao_ai.mcpEnabled", "启用该服务"), d.enabled)
+                    .setDefaultValue(d.enabled)
+                    .setSaveConsumer(v -> d.enabled = v)
+                    .build());
+            cat.addEntry(eb.startEnumSelector(text("field.shabao_ai.mcpTransport", "传输方式"),
+                            McpTransport.class, d.transport)
+                    .setDefaultValue(McpTransport.HTTP)
+                    .setEnumNameProvider(v -> Text.literal(((McpTransport) v).wireName()))
+                    .setTooltip(text("tooltip.shabao_ai.mcpTransport", "http = Streamable HTTP 远程服务；stdio = 本地命令行子进程。"))
+                    .setSaveConsumer(v -> d.transport = v)
+                    .build());
+            cat.addEntry(eb.startStrField(text("field.shabao_ai.mcpEndpoint", "URL 或命令"), d.endpoint)
+                    .setDefaultValue(d.endpoint)
+                    .setTooltip(text("tooltip.shabao_ai.mcpEndpoint", "HTTP 填完整 URL；stdio 填可执行命令（如 npx / python / uvx）。"))
+                    .setSaveConsumer(v -> d.endpoint = v == null ? "" : v.trim())
+                    .build());
+            cat.addEntry(eb.startStrField(text("field.shabao_ai.mcpArgs", "Stdio 命令参数（空格分隔）"), d.args)
+                    .setDefaultValue(d.args)
+                    .setTooltip(text("tooltip.shabao_ai.mcpArgs", "仅 stdio 传输使用；HTTP 服务可留空。"))
+                    .setSaveConsumer(v -> d.args = v == null ? "" : v.trim())
+                    .build());
+            cat.addEntry(eb.startBooleanToggle(text("field.shabao_ai.mcpRemove", "删除该服务"), false)
+                    .setDefaultValue(false)
+                    .setTooltip(text("tooltip.shabao_ai.mcpRemove", "开启后将在点击“保存并退出”时从列表移除此服务。"))
+                    .setSaveConsumer(v -> d.remove = v)
+                    .build());
+        }
+
+        cat.addEntry(eb.startTextDescription(text("section.shabao_ai.mcpNew", "—— 添加新 MCP 服务 ——"))
+                .build());
+        cat.addEntry(eb.startStrField(text("field.shabao_ai.mcpNewName", "新服务名称（留空则不添加）"), h.newMcpName)
+                .setDefaultValue("")
+                .setTooltip(text("tooltip.shabao_ai.mcpNewName", "例如 filesystem / web-search / context7，只建议用字母数字和连字符。"))
+                .setSaveConsumer(v -> h.newMcpName = v == null ? "" : v.trim())
+                .build());
+        cat.addEntry(eb.startEnumSelector(text("field.shabao_ai.mcpNewTransport", "新服务传输方式"),
+                        McpTransport.class, h.newMcpTransport)
+                .setDefaultValue(McpTransport.HTTP)
+                .setEnumNameProvider(v -> Text.literal(((McpTransport) v).wireName()))
+                .setTooltip(text("tooltip.shabao_ai.mcpTransport", "http = Streamable HTTP 远程服务；stdio = 本地命令行子进程。"))
+                .setSaveConsumer(v -> h.newMcpTransport = v)
+                .build());
+        cat.addEntry(eb.startStrField(text("field.shabao_ai.mcpNewEndpoint", "新服务 URL 或命令"), h.newMcpEndpoint)
+                .setDefaultValue("")
+                .setTooltip(text("tooltip.shabao_ai.mcpEndpoint", "HTTP 填完整 URL；stdio 填可执行命令（如 npx / python / uvx）。"))
+                .setSaveConsumer(v -> h.newMcpEndpoint = v == null ? "" : v.trim())
+                .build());
+        cat.addEntry(eb.startStrField(text("field.shabao_ai.mcpNewArgs", "新服务 Stdio 参数（空格分隔）"), h.newMcpArgs)
+                .setDefaultValue("")
+                .setTooltip(text("tooltip.shabao_ai.mcpArgs", "仅 stdio 传输使用；HTTP 服务可留空。"))
+                .setSaveConsumer(v -> h.newMcpArgs = v == null ? "" : v.trim())
+                .build());
+        cat.addEntry(eb.startBooleanToggle(text("field.shabao_ai.mcpNewEnabled", "添加后立即启用"), h.newMcpEnabled)
+                .setDefaultValue(true)
+                .setSaveConsumer(v -> h.newMcpEnabled = v)
+                .build());
+    }
+
     // ===== 保存 =====
 
     private static void persist(Holder h, ModConfig original) {
@@ -340,9 +427,7 @@ public final class ShabaoConfigScreen {
             config.thinkingMode = original.thinkingMode;
             config.streamOutput = original.streamOutput;
             config.chatProgressInChatBox = original.chatProgressInChatBox;
-            config.mcpServers = original.mcpServers == null
-                    ? new java.util.ArrayList<>()
-                    : new java.util.ArrayList<>(original.mcpServers);
+            config.mcpServers = buildMcpServers(h);
             config.useToolCalling = original.useToolCalling;
             config.confirmOverwriteOnly = original.confirmOverwriteOnly;
             // 保留配置版本号，避免保存后触发不必要的自动修复
@@ -353,6 +438,22 @@ public final class ShabaoConfigScreen {
                     && !config.llm.baseUrl().contains("your-provider.example")
                     && config.llm.apiKey() != null && !config.llm.apiKey().isBlank();
             CompanionUiState.setClientLlmConfigured(configured);
+            // 若当前处于单人集成服务端，异步重连 MCP 并刷新提示词与工具摘要，免去手动 /ai reload
+            final List<ModConfig.McpServer> nextMcp = new ArrayList<>(config.mcpServers);
+            MinecraftClient mc = MinecraftClient.getInstance();
+            MinecraftServer server = mc == null ? null : mc.getServer();
+            if (server != null) {
+                CompletableFuture.runAsync(() -> {
+                    McpClientManager.get().refresh(nextMcp);
+                    server.execute(() -> {
+                        ModConfig latest = ModConfig.get();
+                        ShabaoAiMod.AGENT.refreshSystemPrompts(latest);
+                        for (ServerPlayerEntity p : server.getPlayerManager().getPlayerList()) {
+                            ShabaoAiMod.sendClientMeta(p);
+                        }
+                    });
+                });
+            }
         } catch (RuntimeException ignored) {
             // 兜底防写入失败崩客户端。
             // 用单 catch（原 multi-catch 的合成异常类型在 ProGuard 混淆后会产生
@@ -438,6 +539,80 @@ public final class ShabaoConfigScreen {
         boolean allowSurvival;
         boolean affectionParticles;
         EffortLevel effort;
+        final List<McpDraft> mcpDrafts = new ArrayList<>();
+        String newMcpName = "";
+        McpTransport newMcpTransport = McpTransport.HTTP;
+        String newMcpEndpoint = "";
+        String newMcpArgs = "";
+        boolean newMcpEnabled = true;
+    }
+
+    private static List<ModConfig.McpServer> buildMcpServers(Holder h) {
+        List<ModConfig.McpServer> out = new ArrayList<>();
+        for (McpDraft d : h.mcpDrafts) {
+            if (d.remove || d.name.isBlank()) continue;
+            out.add(toMcpServer(d.name, d.transport, d.endpoint, d.args, d.headers, d.enabled));
+        }
+        if (h.newMcpName != null && !h.newMcpName.isBlank()
+                && h.newMcpEndpoint != null && !h.newMcpEndpoint.isBlank()) {
+            out.add(toMcpServer(h.newMcpName.trim(), h.newMcpTransport,
+                    h.newMcpEndpoint.trim(), h.newMcpArgs, Map.of(), h.newMcpEnabled));
+        }
+        return out;
+    }
+
+    private static ModConfig.McpServer toMcpServer(String name, McpTransport transport,
+                                                   String endpoint, String rawArgs,
+                                                   Map<String, String> headers, boolean enabled) {
+        String ep = endpoint == null ? "" : endpoint.trim();
+        Map<String, String> safeHeaders = headers == null ? Map.of() : new LinkedHashMap<>(headers);
+        if (transport == McpTransport.STDIO) {
+            List<String> argList = new ArrayList<>();
+            if (rawArgs != null && !rawArgs.isBlank()) {
+                for (String token : rawArgs.trim().split("\\s+")) {
+                    if (!token.isEmpty()) argList.add(token);
+                }
+            }
+            return new ModConfig.McpServer(name, "stdio", ep, argList, "", safeHeaders, enabled);
+        }
+        return new ModConfig.McpServer(name, "http", "", List.of(), ep, safeHeaders, enabled);
+    }
+
+    private static final class McpDraft {
+        final String name;
+        McpTransport transport;
+        String endpoint;
+        String args;
+        final Map<String, String> headers;
+        boolean enabled;
+        boolean remove;
+
+        McpDraft(ModConfig.McpServer s) {
+            this.name = s.name() == null ? "" : s.name().trim();
+            this.transport = McpTransport.fromString(s.transport());
+            if (this.transport == McpTransport.STDIO) {
+                this.endpoint = s.command() == null ? "" : s.command().trim();
+                this.args = s.args() == null ? "" : String.join(" ", s.args());
+            } else {
+                this.endpoint = s.url() == null ? "" : s.url().trim();
+                this.args = "";
+            }
+            this.headers = s.headers() == null ? Map.of() : new LinkedHashMap<>(s.headers());
+            this.enabled = s.enabled();
+        }
+    }
+
+    private enum McpTransport {
+        HTTP, STDIO;
+
+        static McpTransport fromString(String s) {
+            if (s != null && s.trim().equalsIgnoreCase("stdio")) return STDIO;
+            return HTTP;
+        }
+
+        String wireName() {
+            return this == STDIO ? "stdio" : "http";
+        }
     }
 
     /** 【修W】AI 思考强度档位，与 ModConfig.reasoningEffort 字符串（low/medium/high/max）一一对应。 */

@@ -23,7 +23,6 @@ import cn.shabaoai.companion.config.ModConfig;
 import cn.shabaoai.companion.entity.CompanionManager;
 import cn.shabaoai.companion.entity.ModEntities;
 import cn.shabaoai.companion.protect.GuardCore;
-import com.mojang.brigadier.arguments.StringArgumentType;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
@@ -40,7 +39,6 @@ import cn.shabaoai.companion.net.AiPromptPayload;
 import cn.shabaoai.companion.net.AiReplyPayload;
 import cn.shabaoai.companion.net.BuildPreviewPayload;
 
-import static net.minecraft.server.command.CommandManager.argument;
 import static net.minecraft.server.command.CommandManager.literal;
 
 /**
@@ -176,16 +174,17 @@ public final class ShabaoAiMod implements ModInitializer {
             });
         });
 
-        // 命令系统（保留作为管理/备用入口，聊天是主要交互方式）
+        // 命令系统：精简为玩家召唤/控制兜底 + OP 管理调试入口
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> dispatcher.register(literal("ai")
-                .then(literal("spawn").executes(c -> { spawn(c.getSource().getPlayerOrThrow()); return 1; }))
-                .then(literal("ask").then(argument("message", StringArgumentType.greedyString()).executes(c -> { askAgent(c.getSource().getPlayerOrThrow(), StringArgumentType.getString(c, "message")); return 1; })))
-                .then(literal("agent").then(argument("message", StringArgumentType.greedyString()).executes(c -> { askAgent(c.getSource().getPlayerOrThrow(), StringArgumentType.getString(c, "message")); return 1; })))
-                .then(literal("build").then(argument("type", StringArgumentType.word()).executes(c -> { build(c.getSource().getPlayerOrThrow(), StringArgumentType.getString(c, "type"), "oak", 9); return 1; })))
-                .then(literal("clear").executes(c -> { if (!BUILDS.clearLast(c.getSource().getPlayerOrThrow())) c.getSource().sendFeedback(() -> Text.literal("没有上一次建筑"), false); return 1; }))
-                .then(literal("remove").executes(c -> {
+                .then(literal("call").executes(c -> { spawn(c.getSource().getPlayerOrThrow()); return 1; }))
+                .then(literal("dismiss").executes(c -> {
                     CompanionManager.remove(c.getSource().getPlayerOrThrow().getUuid());
-                    c.getSource().sendFeedback(() -> Text.literal("队友已移除"), false);
+                    c.getSource().sendFeedback(() -> Text.literal("队友已暂离"), false);
+                    return 1;
+                }))
+                .then(literal("stop").executes(c -> {
+                    askAgent(c.getSource().getPlayerOrThrow(), "stop");
+                    c.getSource().sendFeedback(() -> Text.literal("已发送停止指令"), false);
                     return 1;
                 }))
                 .then(literal("reload").requires(s -> s.hasPermissionLevel(2)).executes(c -> {
@@ -200,15 +199,29 @@ public final class ShabaoAiMod implements ModInitializer {
                             + cn.shabaoai.companion.ai.mcp.McpClientManager.get().toolCount() + "）"), false);
                     return 1;
                 }))
-                .then(literal("log").executes(c -> { showLog(c.getSource().getPlayerOrThrow()); return 1; })
-                        .then(literal("clear").executes(c -> { AgentLogger.clearLogFile(); c.getSource().sendFeedback(() -> Text.literal("沙包 AI 日志已清空"), false); return 1; })))
-                .then(literal("memory").executes(c -> { showMemory(c.getSource().getPlayerOrThrow()); return 1; })
-                        .then(literal("clear").executes(c -> { cn.shabaoai.companion.ai.BuildMemory.clear(c.getSource().getPlayerOrThrow().getUuid()); c.getSource().sendFeedback(() -> Text.literal("建筑记忆已清空"), false); return 1; })))
-                .then(literal("stream").executes(c -> { toggleStream(c.getSource()); return 1; }))
                 .then(literal("autotest").requires(s -> s.hasPermissionLevel(2)).executes(c -> {
                     cn.shabaoai.companion.ai.AutotestRunner.runSuite(c.getSource().getPlayerOrThrow(), false);
                     return 1;
                 }))
+                .then(literal("debug").requires(s -> s.hasPermissionLevel(2))
+                        .then(literal("log").executes(c -> { showLog(c.getSource().getPlayerOrThrow()); return 1; })
+                                .then(literal("clear").executes(c -> {
+                                    AgentLogger.clearLogFile();
+                                    c.getSource().sendFeedback(() -> Text.literal("沙包 AI 日志已清空"), false);
+                                    return 1;
+                                })))
+                        .then(literal("memory").executes(c -> { showMemory(c.getSource().getPlayerOrThrow()); return 1; })
+                                .then(literal("clear").executes(c -> {
+                                    cn.shabaoai.companion.ai.BuildMemory.clear(c.getSource().getPlayerOrThrow().getUuid());
+                                    c.getSource().sendFeedback(() -> Text.literal("建筑记忆已清空"), false);
+                                    return 1;
+                                })))
+                        .then(literal("undo").executes(c -> {
+                            if (!BUILDS.clearLast(c.getSource().getPlayerOrThrow())) {
+                                c.getSource().sendFeedback(() -> Text.literal("没有可撤回的建筑"), false);
+                            }
+                            return 1;
+                        })))
         ));
     }
 
@@ -239,17 +252,6 @@ public final class ShabaoAiMod implements ModInitializer {
             player.sendMessage(Text.literal("§f" + line));
         }
         player.sendMessage(Text.literal("§7记忆文件：shabao-ai-memory/" + player.getUuid() + ".json"));
-    }
-
-    /** 切换流式输出开关：开启后 ActionBar 实时显示 LLM 生成进度 */
-    private static void toggleStream(net.minecraft.server.command.ServerCommandSource source) {
-        ModConfig config = ModConfig.get();
-        config.streamOutput = !config.streamOutput;
-        ModConfig.save(config);
-        boolean on = config.streamOutput;
-        source.sendFeedback(() -> Text.literal(
-                on ? "§a流式输出已开启 §7（ActionBar 实时显示生成进度）"
-                        : "§c流式输出已关闭"), false);
     }
 
     /**
@@ -309,27 +311,5 @@ public final class ShabaoAiMod implements ModInitializer {
         String statusTitle = isLlmConfigured(ModConfig.get()) ? "configured" : "unconfigured";
         CompanionManager.sendUiEvent(player, cn.shabaoai.companion.net.CompanionUiPayload.safe(
                 "mcp_meta", statusTitle, sb.toString(), 0));
-    }
-
-    /** 取异常链最底层的消息 */
-    private static String rootMessage(Throwable e) {
-        Throwable t = e;
-        while (t.getCause() != null) t = t.getCause();
-        return t.getMessage();
-    }
-
-    /** 执行单轮模式的动作（模板建筑等） */
-    private static void execute(ServerPlayerEntity p, AiIntent i) {
-        switch (i.action()) {
-            case "build" -> build(p, i.structure(), i.material(), i.size());
-            case "rebuild" -> { BUILDS.clearLast(p); build(p, i.structure(), i.material(), i.size()); }
-            case "clear" -> BUILDS.clearLast(p);
-        }
-    }
-
-    /** 模板建筑 */
-    private static void build(ServerPlayerEntity p, String type, String material, int size) {
-        BlockPos origin = p.getBlockPos().offset(p.getHorizontalFacing(), 6);
-        BUILDS.start(p, StructureGenerator.generate(type, material, size, origin));
     }
 }
