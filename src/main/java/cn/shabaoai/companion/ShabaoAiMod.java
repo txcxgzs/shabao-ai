@@ -155,11 +155,23 @@ public final class ShabaoAiMod implements ModInitializer {
             ServerPlayerEntity player = handler.getPlayer();
             server.execute(() -> {
                 if (player.isRemoved()) return;
-                if (!CompanionManager.exists(player.getUuid())) {
+                boolean spawnedNow = !CompanionManager.exists(player.getUuid());
+                if (spawnedNow) {
                     String name = ModConfig.get().companionName;
                     CompanionManager.getOrCreate(player, name);
-                    CompanionManager.sendMessage(player, "我来啦！直接在聊天框跟我说话就行。");
                 }
+                // 延迟 650ms 等待客户端 Play 网络能力握手完成，确保欢迎语与 MCP 元数据同步送达 G 面板
+                java.util.concurrent.CompletableFuture.delayedExecutor(650, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        .execute(() -> server.execute(() -> {
+                            if (player.isRemoved()) return;
+                            sendClientMeta(player);
+                            if (spawnedNow) {
+                                String greet = isLlmConfigured(ModConfig.get())
+                                        ? "我来啦！直接在聊天框跟我说话就行（H 快捷输入 / G 对话面板 / V 按住语音）。"
+                                        : "我来啦！首次使用请按 G 点左上角 ⚙ 填入大模型地址和 API Key（H 快捷输入 / V 按住语音）。";
+                                CompanionManager.sendMessage(player, greet);
+                            }
+                        }));
                 cn.shabaoai.companion.ai.AutotestRunner.maybeScheduleAutoRun(player);
             });
         });
@@ -181,6 +193,9 @@ public final class ShabaoAiMod implements ModInitializer {
                     cn.shabaoai.companion.ai.mcp.McpClientManager.get().refresh(ModConfig.get().mcpServers);
                     // 【L6】重载后刷新所有会话的 system 提示词，避免提示词引用旧配置
                     AGENT.refreshSystemPrompts(ModConfig.get());
+                    for (ServerPlayerEntity p : c.getSource().getServer().getPlayerManager().getPlayerList()) {
+                        sendClientMeta(p);
+                    }
                     c.getSource().sendFeedback(() -> Text.literal("沙包 AI 配置与 MCP 已重载（MCP工具="
                             + cn.shabaoai.companion.ai.mcp.McpClientManager.get().toolCount() + "）"), false);
                     return 1;
@@ -271,6 +286,29 @@ public final class ShabaoAiMod implements ModInitializer {
         // 旧的 THINKING 集合锁已删除——"AI 是否在思考"以 AgentRuntime.isBrainBusy 为准，
         // 玩家连发消息会按 FIFO 排队串行处理，不再有虚假的"正在思考"拒绝。
         AgentRuntime.get().onPlayerMessage(player, message);
+    }
+
+    private static boolean isLlmConfigured(ModConfig config) {
+        if (config == null || config.llm == null) return false;
+        String base = config.llm.baseUrl();
+        String key = config.llm.apiKey();
+        if (base == null || base.isBlank() || base.contains("your-provider.example")) return false;
+        return key != null && !key.isBlank();
+    }
+
+    public static void sendClientMeta(ServerPlayerEntity player) {
+        if (player == null || player.isRemoved()) return;
+        StringBuilder sb = new StringBuilder();
+        for (var t : cn.shabaoai.companion.ai.mcp.McpClientManager.get().snapshotTools()) {
+            String desc = t.description() == null ? "" : t.description().replace('\n', ' ').replace('\t', ' ');
+            sb.append(t.serverName()).append('\t')
+                    .append(t.remoteName()).append('\t')
+                    .append(t.exposedName()).append('\t')
+                    .append(desc).append('\n');
+        }
+        String statusTitle = isLlmConfigured(ModConfig.get()) ? "configured" : "unconfigured";
+        CompanionManager.sendUiEvent(player, cn.shabaoai.companion.net.CompanionUiPayload.safe(
+                "mcp_meta", statusTitle, sb.toString(), 0));
     }
 
     /** 取异常链最底层的消息 */

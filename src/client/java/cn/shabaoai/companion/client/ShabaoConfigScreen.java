@@ -339,11 +339,20 @@ public final class ShabaoConfigScreen {
             config.agentScanRadius = original.agentScanRadius;
             config.thinkingMode = original.thinkingMode;
             config.streamOutput = original.streamOutput;
+            config.chatProgressInChatBox = original.chatProgressInChatBox;
+            config.mcpServers = original.mcpServers == null
+                    ? new java.util.ArrayList<>()
+                    : new java.util.ArrayList<>(original.mcpServers);
             config.useToolCalling = original.useToolCalling;
             config.confirmOverwriteOnly = original.confirmOverwriteOnly;
             // 保留配置版本号，避免保存后触发不必要的自动修复
             config.configVersion = original.configVersion;
             ModConfig.save(config);
+            boolean configured = config.llm != null
+                    && config.llm.baseUrl() != null && !config.llm.baseUrl().isBlank()
+                    && !config.llm.baseUrl().contains("your-provider.example")
+                    && config.llm.apiKey() != null && !config.llm.apiKey().isBlank();
+            CompanionUiState.setClientLlmConfigured(configured);
         } catch (RuntimeException ignored) {
             // 兜底防写入失败崩客户端。
             // 用单 catch（原 multi-catch 的合成异常类型在 ProGuard 混淆后会产生

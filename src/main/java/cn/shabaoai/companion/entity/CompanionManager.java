@@ -167,6 +167,7 @@ public final class CompanionManager {
         if (current == null || current.isRemoved() || current.getWorld() == owner.getServerWorld()) return;
         String name = ModConfig.get().companionName;
         boolean follow = current.isFollowEnabled();
+        cn.shabaoai.companion.ai.nav.VoxelPathDriver.cancelForOwner(owner.getUuid());
         current.discard();
         CompanionEntity replacement = CompanionEntity.create(owner.getServerWorld(), owner, name);
         replacement.setFollowEnabled(follow);

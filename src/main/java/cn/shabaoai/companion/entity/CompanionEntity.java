@@ -33,6 +33,8 @@ import net.minecraft.nbt.NbtCompound;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.text.Text;
+import net.minecraft.util.ActionResult;
+import net.minecraft.util.Hand;
 import net.minecraft.world.World;
 
 import java.util.EnumSet;
@@ -180,13 +182,28 @@ public class CompanionEntity extends MobEntity {
         return ownerUuid;
     }
 
-    /** 设置建造状态：建造中停止跟随主人 */
+    /** 设置建造状态：建造中停止跟随主人与在途寻路 */
     public void setBuilding(boolean building) {
         this.building = building;
         if (building) {
-            // 停止当前寻路
             getNavigation().stop();
+            cn.shabaoai.companion.ai.nav.VoxelPathDriver.cancel(this, "（切换为建造模式，停止赶路）");
         }
+    }
+
+    @Override
+    protected ActionResult interactMob(PlayerEntity player, Hand hand) {
+        if (hand != Hand.MAIN_HAND) return super.interactMob(player, hand);
+        if (player.getWorld().isClient) {
+            return ActionResult.SUCCESS;
+        }
+        if (player instanceof ServerPlayerEntity sp && sp.getUuid().equals(ownerUuid)) {
+            getLookControl().lookAt(sp, 30.0F, 30.0F);
+            CompanionManager.sendUiEvent(sp, cn.shabaoai.companion.net.CompanionUiPayload.safe(
+                    sp.isSneaking() ? "open_chat" : "open_quick_chat", "", "", 0));
+            return ActionResult.SUCCESS;
+        }
+        return super.interactMob(player, hand);
     }
 
     /** 是否正在建造 */

@@ -22,6 +22,7 @@ import cn.shabaoai.companion.net.CompanionUiPayload;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
@@ -115,7 +116,24 @@ public final class ShabaoAiClient implements ClientModInitializer {
                 (payload, context) -> voice.speak(context.client(), payload.text()));
         // 收到 UI 状态事件时更新客户端对话窗、HUD 胶囊与确认卡片
         ClientPlayNetworking.registerGlobalReceiver(CompanionUiPayload.ID,
-                (payload, context) -> context.client().execute(() -> CompanionUiState.onPayload(payload)));
+                (payload, context) -> context.client().execute(() -> {
+                    if ("open_quick_chat".equals(payload.kind())) {
+                        if (context.client().currentScreen == null && context.client().player != null) {
+                            context.client().setScreen(new CompanionQuickChatScreen());
+                        }
+                        return;
+                    }
+                    if ("open_chat".equals(payload.kind())) {
+                        if (context.client().currentScreen == null && context.client().player != null) {
+                            context.client().setScreen(new CompanionChatScreen());
+                        }
+                        return;
+                    }
+                    CompanionUiState.onPayload(payload);
+                }));
+        // 离开当前存档/服务器时清理静态对话历史，防止跨世界串台
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) ->
+                client.execute(CompanionUiState::resetAll));
     }
 
     private void handleAutotestClientTick(net.minecraft.client.MinecraftClient client) {

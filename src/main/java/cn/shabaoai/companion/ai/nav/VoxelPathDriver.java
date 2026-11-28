@@ -43,6 +43,7 @@ public final class VoxelPathDriver {
 
     private static final class ActiveRoute {
         final ServerWorld world;
+        final UUID ownerUuid;
         final BlockPos goal;
         final NavOptions options;
         final BooleanSupplier stillValid;
@@ -60,10 +61,11 @@ public final class VoxelPathDriver {
         boolean editAppliedForStep = false;
         BlockPos doorToClose = null;
 
-        ActiveRoute(ServerWorld world, BlockPos goal, NavOptions options,
+        ActiveRoute(ServerWorld world, UUID ownerUuid, BlockPos goal, NavOptions options,
                     BooleanSupplier stillValid, CompletableFuture<String> future,
                     VoxelAStar.SearchResult initial) {
             this.world = world;
+            this.ownerUuid = ownerUuid;
             this.goal = goal;
             this.options = options;
             this.stillValid = stillValid;
@@ -88,8 +90,15 @@ public final class VoxelPathDriver {
         for (var it = ACTIVE.entrySet().iterator(); it.hasNext(); ) {
             var e = it.next();
             ActiveRoute r = e.getValue();
-            if (!r.future.isDone()) {
-                // 只保留由 cancel(companion) 或 stillValid 处理精准匹配
+            if (ownerUuid.equals(r.ownerUuid)) {
+                it.remove();
+                var ent = r.world.getEntity(e.getKey());
+                if (ent instanceof CompanionEntity c) {
+                    c.getNavigation().stop();
+                }
+                if (!r.future.isDone()) {
+                    r.future.complete("（伴侣状态变更，寻路已停止）");
+                }
             }
         }
     }
@@ -138,7 +147,7 @@ public final class VoxelPathDriver {
                 + " 步数=" + first.steps.size() + " partial=" + first.partial + " 展开=" + first.expandedNodes);
 
         CompletableFuture<String> future = new CompletableFuture<>();
-        ActiveRoute route = new ActiveRoute(world, target, options, stillValid, future, first);
+        ActiveRoute route = new ActiveRoute(world, companion.getOwnerUuid(), target, options, stillValid, future, first);
         ACTIVE.put(companion.getUuid(), route);
         companion.getNavigation().stop();
         return future;

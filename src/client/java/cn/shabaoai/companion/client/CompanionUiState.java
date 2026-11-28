@@ -9,6 +9,7 @@
 
 package cn.shabaoai.companion.client;
 
+import cn.shabaoai.companion.ai.mcp.McpClientManager;
 import cn.shabaoai.companion.net.AiConfirmPayload;
 import cn.shabaoai.companion.net.AiPromptPayload;
 import cn.shabaoai.companion.net.CompanionUiPayload;
@@ -41,6 +42,9 @@ public final class CompanionUiState {
     private static final List<Bubble> BUBBLES = new ArrayList<>();
     private static final List<TraceStep> IN_FLIGHT_TRACES = new ArrayList<>();
     private static final Set<Integer> EXPANDED_TRACE_IDS = new HashSet<>();
+    private static final List<McpClientManager.ToolInfo> SYNCED_MCP_TOOLS = new ArrayList<>();
+    private static volatile boolean mcpMetaSynced = false;
+    private static volatile boolean llmConfigured = true;
 
     private static volatile String livePhase = "";
     private static volatile String liveTitle = "";
@@ -157,6 +161,7 @@ public final class CompanionUiState {
                 confirmDeadlineMs = confirmStartMs + Math.max(5000, p.durationMs());
             }
             case "confirm_clear" -> clearConfirm();
+            case "mcp_meta" -> applyMcpMeta(p.title(), p.text());
             case "clear_history" -> {
                 BUBBLES.clear();
                 IN_FLIGHT_TRACES.clear();
@@ -167,6 +172,52 @@ public final class CompanionUiState {
             }
             default -> {}
         }
+    }
+
+    public static synchronized void resetAll() {
+        BUBBLES.clear();
+        IN_FLIGHT_TRACES.clear();
+        EXPANDED_TRACE_IDS.clear();
+        SYNCED_MCP_TOOLS.clear();
+        mcpMetaSynced = false;
+        llmConfigured = true;
+        lastReasoning = "";
+        livePhase = "";
+        liveTitle = "";
+        livePreview = "";
+        liveDurationMs = 0;
+        clearConfirm();
+    }
+
+    private static void applyMcpMeta(String title, String body) {
+        mcpMetaSynced = true;
+        llmConfigured = !"unconfigured".equals(title);
+        SYNCED_MCP_TOOLS.clear();
+        if (body == null || body.isBlank()) return;
+        for (String line : body.split("\\r?\\n")) {
+            if (line.isBlank()) continue;
+            String[] parts = line.split("\t", 4);
+            String srv = parts.length > 0 ? parts[0] : "mcp";
+            String remote = parts.length > 1 ? parts[1] : "";
+            String exposed = parts.length > 2 ? parts[2] : remote;
+            String desc = parts.length > 3 ? parts[3] : "";
+            SYNCED_MCP_TOOLS.add(new McpClientManager.ToolInfo(srv, remote, exposed, desc));
+        }
+    }
+
+    public static synchronized List<McpClientManager.ToolInfo> snapshotMcpTools() {
+        if (mcpMetaSynced) {
+            return Collections.unmodifiableList(new ArrayList<>(SYNCED_MCP_TOOLS));
+        }
+        return McpClientManager.get().snapshotTools();
+    }
+
+    public static boolean isLlmConfigured() {
+        return llmConfigured;
+    }
+
+    public static void setClientLlmConfigured(boolean configured) {
+        llmConfigured = configured;
     }
 
     private static String combineArgsAndResult(String args, String result) {

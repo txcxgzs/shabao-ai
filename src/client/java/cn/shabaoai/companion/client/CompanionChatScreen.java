@@ -301,7 +301,7 @@ public final class CompanionChatScreen extends Screen {
         y += 15;
 
         // 可点击 MCP 状态行（点开工具箱检查页）
-        int mcpCount = McpClientManager.get().toolCount();
+        int mcpCount = CompanionUiState.snapshotMcpTools().size();
         boolean mcpHovered = mx >= sx && mx < sx + sw && my >= y && my < y + 16;
         if (showingMcpPanel || mcpHovered) {
             ctx.fill(sx, y, sx + sw, y + 16, showingMcpPanel ? th.active() : th.hoverWash());
@@ -379,7 +379,7 @@ public final class CompanionChatScreen extends Screen {
 
         ctx.enableScissor(hx, bodyY, hx + hw, bodyY + bodyH);
         int y = bodyY + 10;
-        List<McpClientManager.ToolInfo> tools = McpClientManager.get().snapshotTools();
+        List<McpClientManager.ToolInfo> tools = CompanionUiState.snapshotMcpTools();
         ctx.drawText(this.textRenderer,
                 "外部 MCP 工具 (" + tools.size() + ")",
                 chatX + 12, y, th.accent(), false);
@@ -589,14 +589,28 @@ public final class CompanionChatScreen extends Screen {
         cursorY += 20;
 
         if (blocks.isEmpty() && !showLive) {
-            int cy = listY + Math.max(24, (listH - 52) / 2);
+            int cy = listY + Math.max(20, (listH - 68) / 2);
             ShabaoUiStyle.drawSkinHead(ctx, companionSkin, chatX + chatW / 2 - 12, cy, 24);
             String hi = "和 " + companionName + " 聊聊";
             ctx.drawText(this.textRenderer, hi, chatX + (chatW - this.textRenderer.getWidth(hi)) / 2,
                     cy + 30, th.text(), false);
-            String tip = "直接打字发送，或点左侧快捷指令";
+            String tip = "T 聊天框 · H 快捷条 · G 面板 · V 语音";
             ctx.drawText(this.textRenderer, tip, chatX + (chatW - this.textRenderer.getWidth(tip)) / 2,
                     cy + 42, th.textDim(), false);
+            if (!CompanionUiState.isLlmConfigured()) {
+                String warnTxt = "⚙ 尚未配置模型/密钥，点此前往设置";
+                int bw = Math.min(chatW - 24, this.textRenderer.getWidth(warnTxt) + 14);
+                int bx = chatX + (chatW - bw) / 2;
+                int by = cy + 56;
+                ShabaoUiStyle.Rect cfgPill = ShabaoUiStyle.drawSoftPill(ctx, this.textRenderer, bx, by, bw, 16,
+                        ellipsize(warnTxt, bw - 8), mx, my,
+                        th.dark() ? 0x35D08C1E : 0x24D08C1E,
+                        th.dark() ? 0x55D08C1E : 0x40D08C1E,
+                        th.warn());
+                clickZones.add(new ShabaoUiStyle.ActionZone(cfgPill, () -> {
+                    if (this.client != null) this.client.setScreen(ShabaoConfigScreen.create(this));
+                }));
+            }
         } else {
             for (int i = 0; i < blocks.size(); i++) {
                 RenderedBlock blk = blocks.get(i);
