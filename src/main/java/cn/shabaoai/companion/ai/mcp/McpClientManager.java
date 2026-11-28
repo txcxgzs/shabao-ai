@@ -291,6 +291,16 @@ public final class McpClientManager {
         links.clear();
     }
 
+    public record ToolInfo(String serverName, String remoteName, String exposedName, String description) {}
+
+    public synchronized List<ToolInfo> snapshotTools() {
+        List<ToolInfo> out = new ArrayList<>();
+        for (RegisteredTool t : toolsByExposedName.values()) {
+            out.add(new ToolInfo(t.serverName(), t.remoteName(), t.exposedName(), t.description()));
+        }
+        return out;
+    }
+
     public boolean hasTool(String exposedName) {
         return exposedName != null && toolsByExposedName.containsKey(exposedName);
     }

@@ -19,12 +19,14 @@ package cn.shabaoai.companion.client;
 
 import cn.shabaoai.companion.ai.mcp.McpClientManager;
 import cn.shabaoai.companion.config.ModConfig;
+import cn.shabaoai.companion.entity.CompanionEntity;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.widget.TextFieldWidget;
 import net.minecraft.text.OrderedText;
 import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
+import net.minecraft.util.math.Box;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
@@ -32,8 +34,8 @@ import java.util.List;
 
 /**
  * 沙包 AI 对话面板（G 键打开）：
- * 对齐 Telegram Desktop × Numen 双栏布局、12×12 pixelarticons 图标、以及可点击折叠/展开的
- * 思考与工具调用过程条（Chip）。
+ * 对齐 Telegram Desktop × Numen 双栏布局、12×12 pixelarticons 图标、可点击展开的
+ * 思考/工具调用过程条、内置 MCP 工具列表检查页、快捷设置入口、气泡复制与回到底部。
  */
 public final class CompanionChatScreen extends Screen {
 
@@ -47,6 +49,8 @@ public final class CompanionChatScreen extends Screen {
     private int scrollPx = 0;
     private int maxScrollPx = 0;
     private boolean stickToBottom = true;
+    private boolean showingMcpPanel = false;
+    private long copyToastUntilMs = 0L;
     private String lastSentText = "";
     private final List<ShabaoUiStyle.ActionZone> clickZones = new ArrayList<>();
 
@@ -78,11 +82,11 @@ public final class CompanionChatScreen extends Screen {
     }
 
     private void computeLayout() {
-        panelW = Math.min(392, Math.max(292, this.width - 28));
-        panelH = Math.min(256, Math.max(204, this.height - 22));
+        panelW = Math.min(396, Math.max(296, this.width - 28));
+        panelH = Math.min(258, Math.max(206, this.height - 22));
         panelX = (this.width - panelW) / 2;
         panelY = (this.height - panelH) / 2;
-        railW = panelW >= 336 ? 126 : 0;
+        railW = panelW >= 340 ? 128 : 0;
         chatX = panelX + railW;
         chatW = panelW - railW;
 
@@ -98,6 +102,7 @@ public final class CompanionChatScreen extends Screen {
         if (text == null || text.isBlank()) return;
         String trimmed = text.trim();
         lastSentText = trimmed;
+        showingMcpPanel = false;
         CompanionUiState.sendUserMessage(trimmed);
         input.setText("");
         stickToBottom = true;
@@ -106,6 +111,10 @@ public final class CompanionChatScreen extends Screen {
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
         if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
+            if (showingMcpPanel) {
+                showingMcpPanel = false;
+                return true;
+            }
             this.close();
             return true;
         }
@@ -131,7 +140,7 @@ public final class CompanionChatScreen extends Screen {
                     return true;
                 }
             }
-            if (mouseX >= chatX && mouseX < chatX + chatW - 26
+            if (!showingMcpPanel && mouseX >= chatX && mouseX < chatX + chatW - 26
                     && mouseY >= composerY && mouseY < composerY + composerH && input != null) {
                 this.setFocused(input);
             }
@@ -141,7 +150,7 @@ public final class CompanionChatScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double horizontalAmount, double verticalAmount) {
-        if (mouseX >= chatX && mouseX <= chatX + chatW && mouseY >= listY && mouseY <= listBottom) {
+        if (!showingMcpPanel && mouseX >= chatX && mouseX <= chatX + chatW && mouseY >= listY && mouseY <= listBottom) {
             scrollPx -= (int) Math.round(verticalAmount * 22);
             scrollPx = Math.max(0, Math.min(maxScrollPx, scrollPx));
             stickToBottom = (maxScrollPx - scrollPx) <= 10;
@@ -162,6 +171,7 @@ public final class CompanionChatScreen extends Screen {
 
         ShabaoUiStyle.Theme th = ShabaoUiStyle.theme();
         if (input != null) {
+            input.setVisible(!showingMcpPanel);
             input.setEditableColor(th.text());
         }
 
@@ -185,23 +195,27 @@ public final class CompanionChatScreen extends Screen {
             ShabaoUiStyle.vline(ctx, panelX + railW, panelY + 1, panelH - 2, th.divider());
         }
 
-        renderChatHeader(ctx, th, mouseX, mouseY, companionName);
+        if (showingMcpPanel) {
+            renderMcpInspector(ctx, th, mouseX, mouseY);
+        } else {
+            renderChatHeader(ctx, th, mouseX, mouseY, companionName);
 
-        int confirmH = CompanionUiState.hasPendingConfirm() ? 36 : 0;
-        listY = panelY + ShabaoUiStyle.HEADER_H + 1;
-        listBottom = composerY - confirmH - 1;
-        listH = Math.max(30, listBottom - listY);
+            int confirmH = CompanionUiState.hasPendingConfirm() ? 36 : 0;
+            listY = panelY + ShabaoUiStyle.HEADER_H + 1;
+            listBottom = composerY - confirmH - 1;
+            listH = Math.max(30, listBottom - listY);
 
-        renderChatMessages(ctx, th, mouseX, mouseY, companionName, bubbles);
+            renderChatMessages(ctx, th, mouseX, mouseY, companionName, bubbles);
 
-        if (confirmH > 0) {
-            renderConfirmStrip(ctx, th, mouseX, mouseY, composerY - confirmH);
-        }
+            if (confirmH > 0) {
+                renderConfirmStrip(ctx, th, mouseX, mouseY, composerY - confirmH);
+            }
 
-        renderComposer(ctx, th, mouseX, mouseY);
+            renderComposer(ctx, th, mouseX, mouseY);
 
-        if (input != null) {
-            input.render(ctx, mouseX, mouseY, delta);
+            if (input != null) {
+                input.render(ctx, mouseX, mouseY, delta);
+            }
         }
 
         ctx.getMatrices().pop();
@@ -221,6 +235,7 @@ public final class CompanionChatScreen extends Screen {
 
         ctx.fill(sx, panelY + 1, sx + sw, panelY + panelH - 1, th.band());
 
+        // 左栏顶条：标题 + 设置齿轮 + 日夜切换
         ctx.drawText(this.textRenderer, "沙包 AI", sx + 9, panelY + 10, th.text(), false);
         ShabaoUiStyle.Rect themeRect = ShabaoUiStyle.drawGhostSprite(ctx,
                 sx + sw - 22, panelY + 5, 18,
@@ -229,19 +244,37 @@ public final class CompanionChatScreen extends Screen {
         clickZones.add(new ShabaoUiStyle.ActionZone(themeRect, () -> ShabaoUiStyle.darkMode = !ShabaoUiStyle.darkMode,
                 th.dark() ? "切换日间主题" : "切换夜间主题"));
 
+        ShabaoUiStyle.Rect settingsRect = ShabaoUiStyle.drawGhostSprite(ctx,
+                sx + sw - 41, panelY + 5, 18,
+                ShabaoUiStyle.ICON_SETTINGS,
+                th.textDim(), th.accent(), th, mx, my);
+        clickZones.add(new ShabaoUiStyle.ActionZone(settingsRect, () -> {
+            if (this.client != null) {
+                this.client.setScreen(ShabaoConfigScreen.create(this));
+            }
+        }, "打开模组配置（模型 / 皮肤 / 语音）"));
+
+        // 选中同伴槽（点击可从 MCP 检查页回到对话流）
         int slotY = panelY + ShabaoUiStyle.HEADER_H + 1;
         int slotH = 38;
-        ctx.fill(sx, slotY, sx + sw, slotY + slotH, th.active());
+        ctx.fill(sx, slotY, sx + sw, slotY + slotH, showingMcpPanel ? th.hoverWash() : th.active());
+        clickZones.add(new ShabaoUiStyle.ActionZone(
+                new ShabaoUiStyle.Rect(sx, slotY, sw, slotH),
+                () -> showingMcpPanel = false));
 
         ShabaoUiStyle.drawSkinHead(ctx, ShabaoUiStyle.companionSkin(), sx + 8, slotY + 7, 24);
+
+        int titleCol = showingMcpPanel ? th.text() : th.onActive();
+        int metaCol = showingMcpPanel ? th.textDim() : 0xDDF0F8FF;
+        int subCol = showingMcpPanel ? th.textDim() : 0xFFF2F9FF;
 
         String lastTime = bubbles.isEmpty() ? "" : bubbles.get(bubbles.size() - 1).time();
         int nameX = sx + 37;
         int timeW = this.textRenderer.getWidth(lastTime);
         int nameMaxW = Math.max(20, sw - 44 - timeW);
-        ctx.drawText(this.textRenderer, ellipsize(companionName, nameMaxW), nameX, slotY + 7, th.onActive(), false);
+        ctx.drawText(this.textRenderer, ellipsize(companionName, nameMaxW), nameX, slotY + 7, titleCol, false);
         if (!lastTime.isEmpty()) {
-            ctx.drawText(this.textRenderer, lastTime, sx + sw - timeW - 7, slotY + 7, 0xDDF0F8FF, false);
+            ctx.drawText(this.textRenderer, lastTime, sx + sw - timeW - 7, slotY + 7, metaCol, false);
         }
 
         String preview = "等待对话…";
@@ -252,23 +285,37 @@ public final class CompanionChatScreen extends Screen {
                 break;
             }
         }
-        ctx.drawText(this.textRenderer, ellipsize(preview, sw - 44), nameX, slotY + 20, 0xFFF2F9FF, false);
+        ctx.drawText(this.textRenderer, ellipsize(preview, sw - 44), nameX, slotY + 20, subCol, false);
 
-        int y = slotY + slotH + 9;
+        // 状态与距离
+        int y = slotY + slotH + 8;
         String phase = CompanionUiState.getLivePhase();
         int pCol = ShabaoUiStyle.phaseColor(th, phase);
-        ShabaoUiStyle.drawSprite(ctx, ShabaoUiStyle.ICON_ROBOT, sx + 8, y - 1, 10, pCol);
+        ShabaoUiStyle.drawSprite(ctx, ShabaoUiStyle.ICON_ROBOT, sx + 8, y + 1, 10, pCol);
         String pLabel = ShabaoUiStyle.phaseLabel(phase, CompanionUiState.getLiveTitle(), CompanionUiState.getLiveDurationMs());
-        ctx.drawText(this.textRenderer, ellipsize(pLabel, sw - 26), sx + 22, y, th.textDim(), false);
-        y += 14;
-
-        int mcpCount = McpClientManager.get().toolCount();
-        ShabaoUiStyle.drawSprite(ctx, ShabaoUiStyle.ICON_PLUG, sx + 8, y - 1, 10,
-                mcpCount > 0 ? th.accent() : th.faint());
-        String mcpTxt = mcpCount > 0 ? ("MCP · " + mcpCount + " 工具") : "本地能力就绪";
-        ctx.drawText(this.textRenderer, ellipsize(mcpTxt, sw - 26), sx + 22, y,
-                mcpCount > 0 ? th.accent() : th.faint(), false);
+        String distHint = findCompanionDistanceHint();
+        if (!distHint.isEmpty() && ("idle".equals(phase) || phase.isBlank())) {
+            pLabel = pLabel + " · " + distHint;
+        }
+        ctx.drawText(this.textRenderer, ellipsize(pLabel, sw - 26), sx + 22, y + 2, th.textDim(), false);
         y += 15;
+
+        // 可点击 MCP 状态行（点开工具箱检查页）
+        int mcpCount = McpClientManager.get().toolCount();
+        boolean mcpHovered = mx >= sx && mx < sx + sw && my >= y && my < y + 16;
+        if (showingMcpPanel || mcpHovered) {
+            ctx.fill(sx, y, sx + sw, y + 16, showingMcpPanel ? th.active() : th.hoverWash());
+        }
+        int mcpIconCol = showingMcpPanel ? th.onActive() : (mcpCount > 0 ? th.accent() : th.faint());
+        int mcpTxtCol = showingMcpPanel ? th.onActive() : (mcpCount > 0 ? th.accent() : th.textDim());
+        ShabaoUiStyle.drawSprite(ctx, ShabaoUiStyle.ICON_PLUG, sx + 8, y + 3, 10, mcpIconCol);
+        String mcpTxt = mcpCount > 0 ? ("MCP · " + mcpCount + " 工具 ▸") : "MCP · 工具列表 ▸";
+        ctx.drawText(this.textRenderer, ellipsize(mcpTxt, sw - 26), sx + 22, y + 4, mcpTxtCol, false);
+        clickZones.add(new ShabaoUiStyle.ActionZone(
+                new ShabaoUiStyle.Rect(sx, y, sw, 16),
+                () -> showingMcpPanel = !showingMcpPanel,
+                "查看已挂载 MCP 工具与内置能力"));
+        y += 20;
 
         ShabaoUiStyle.hline(ctx, sx + 8, y, sw - 16, th.divider());
         y += 8;
@@ -291,11 +338,92 @@ public final class CompanionChatScreen extends Screen {
                     new ShabaoUiStyle.Rect(sx, y, sw, 17),
                     () -> {
                         lastSentText = cmd;
+                        showingMcpPanel = false;
                         CompanionUiState.sendUserMessage(cmd);
                         stickToBottom = true;
                     }));
             y += 17;
         }
+    }
+
+    private String findCompanionDistanceHint() {
+        if (this.client == null || this.client.world == null || this.client.player == null) return "";
+        Box box = this.client.player.getBoundingBox().expand(96.0);
+        List<CompanionEntity> list = this.client.world.getEntitiesByClass(
+                CompanionEntity.class, box, e -> e != null && !e.isRemoved());
+        if (list.isEmpty()) return "";
+        double dist = Math.sqrt(list.get(0).squaredDistanceTo(this.client.player));
+        return Math.round(dist) + "m";
+    }
+
+    private void renderMcpInspector(DrawContext ctx, ShabaoUiStyle.Theme th, int mx, int my) {
+        int hx = chatX + 1;
+        int hw = chatW - 2;
+        ctx.fill(hx, panelY + 1, hx + hw, panelY + ShabaoUiStyle.HEADER_H, th.band());
+        ShabaoUiStyle.hline(ctx, hx, panelY + ShabaoUiStyle.HEADER_H, hw, th.divider());
+
+        clickZones.add(new ShabaoUiStyle.ActionZone(
+                ShabaoUiStyle.drawGhostSprite(ctx, chatX + 8, panelY + 5, 18, ShabaoUiStyle.ICON_BACK,
+                        th.textDim(), th.accent(), th, mx, my),
+                () -> showingMcpPanel = false, "返回对话 (Esc)"));
+        ctx.drawText(this.textRenderer, "MCP 工具与能力一览", chatX + 30, panelY + 10, th.text(), false);
+
+        clickZones.add(new ShabaoUiStyle.ActionZone(
+                ShabaoUiStyle.drawGhostClose(ctx, chatX + chatW - 24, panelY + 5, 18,
+                        th.textDim(), th.text(), th, mx, my),
+                this::close, "关闭对话窗"));
+
+        int bodyY = panelY + ShabaoUiStyle.HEADER_H + 1;
+        int bodyH = panelH - ShabaoUiStyle.HEADER_H - 2;
+        ctx.fill(hx, bodyY, hx + hw, bodyY + bodyH, th.band());
+
+        ctx.enableScissor(hx, bodyY, hx + hw, bodyY + bodyH);
+        int y = bodyY + 10;
+        List<McpClientManager.ToolInfo> tools = McpClientManager.get().snapshotTools();
+        ctx.drawText(this.textRenderer,
+                "外部 MCP 工具 (" + tools.size() + ")",
+                chatX + 12, y, th.accent(), false);
+        y += 14;
+
+        if (tools.isEmpty()) {
+            for (OrderedText ot : wrapText("当前未连接外部 MCP 工具。可在 config/shabao-ai.json 的 mcpServers 中添加 HTTP 或 stdio 服务。", hw - 24)) {
+                ctx.drawText(this.textRenderer, ot, chatX + 12, y, th.textDim(), false);
+                y += ShabaoUiStyle.LINE_H;
+            }
+            y += 6;
+        } else {
+            for (McpClientManager.ToolInfo t : tools) {
+                if (y >= bodyY + bodyH - 42) break;
+                ctx.fill(chatX + 10, y, chatX + hw - 8, y + 26, th.thoughtWash());
+                ctx.fill(chatX + 10, y, chatX + 12, y + 26, th.ok());
+                ctx.drawText(this.textRenderer,
+                        ellipsize("[" + t.serverName() + "] " + t.remoteName(), hw - 32),
+                        chatX + 17, y + 4, th.text(), false);
+                String desc = (t.description() == null || t.description().isBlank()) ? "外部 MCP 工具" : t.description();
+                ctx.drawText(this.textRenderer, ellipsize(desc, hw - 32), chatX + 17, y + 15, th.textDim(), false);
+                y += 30;
+            }
+        }
+
+        ShabaoUiStyle.hline(ctx, chatX + 12, y, hw - 24, th.divider());
+        y += 10;
+        ctx.drawText(this.textRenderer, "内置 Agent 核心能力", chatX + 12, y, th.accent(), false);
+        y += 14;
+        String[] builtins = {
+                "• 3D 加权 A* 寻路：开门、爬梯、游泳、过坑免费搭桥",
+                "• 建筑蓝图建造：分步建造、可达性检查、急停立即回退",
+                "• 自我中心感知：周围地形图、准星 look_target 识别",
+                "• 对话内联：点击气泡下方过程卡可查看完整思考与工具参数"
+        };
+        for (String line : builtins) {
+            if (y >= bodyY + bodyH - 8) break;
+            for (OrderedText ot : wrapText(line, hw - 24)) {
+                ctx.drawText(this.textRenderer, ot, chatX + 12, y, th.textDim(), false);
+                y += ShabaoUiStyle.LINE_H;
+            }
+            y += 2;
+        }
+        ctx.disableScissor();
     }
 
     private void renderChatHeader(DrawContext ctx, ShabaoUiStyle.Theme th, int mx, int my, String companionName) {
@@ -372,12 +500,11 @@ public final class CompanionChatScreen extends Screen {
             for (int i = 0; i < bubbles.size(); i++) {
                 CompanionUiState.Bubble b = bubbles.get(i);
 
-                // 过程块（思考 + 工具调用 Chip）度量
                 ChipLayout chip = null;
                 if (!b.fromUser() && CompanionUiState.showReasoning) {
                     List<CompanionUiState.TraceStep> traces = resolveTraces(b);
                     if (!traces.isEmpty()) {
-                        chip = measureChip(b.id(), traces, contentMaxW);
+                        chip = measureChip(b.id(), traces, Math.max(contentMaxW, chatW - 44));
                     }
                 }
 
@@ -395,6 +522,7 @@ public final class CompanionChatScreen extends Screen {
                 if (chip != null) {
                     totalH += chip.totalH + (hasSpeech ? 3 : 0);
                 }
+
                 List<OrderedText> bodyLines = List.of();
                 String timeStr = b.time() == null ? "" : b.time();
                 boolean timeInline = false;
@@ -430,7 +558,6 @@ public final class CompanionChatScreen extends Screen {
             }
         }
 
-        // 实时思考 / 工具执行中的过程预览
         String livePhase = CompanionUiState.getLivePhase();
         List<CompanionUiState.TraceStep> liveTraces = CompanionUiState.snapshotLiveTraces();
         boolean showLive = CompanionUiState.showReasoning
@@ -513,6 +640,16 @@ public final class CompanionChatScreen extends Screen {
                                     : cursorY + blk.bubbleH - ShabaoUiStyle.PAD_V - 8;
                             ctx.drawText(this.textRenderer, blk.time, timeX, timeY, th.inMeta(), false);
                         }
+
+                        // 悬停气泡时右侧显示轻量复制图标
+                        if (mx >= bubX && mx < bubX + blk.bubbleW + 18 && my >= cursorY && my < cursorY + blk.bubbleH
+                                && my >= listY && my < listBottom) {
+                            clickZones.add(new ShabaoUiStyle.ActionZone(
+                                    ShabaoUiStyle.drawGhostSprite(ctx, bubX + blk.bubbleW + 3, cursorY + 2, 14,
+                                            ShabaoUiStyle.ICON_COPY, th.faint(), th.accent(), th, mx, my),
+                                    () -> copyText(b.text()), "复制内容"));
+                        }
+
                         cursorY += blk.bubbleH;
                     }
                 } else {
@@ -543,6 +680,15 @@ public final class CompanionChatScreen extends Screen {
                                 : cursorY + blk.bubbleH - ShabaoUiStyle.PAD_V - 8;
                         ctx.drawText(this.textRenderer, blk.time, timeX, timeY, th.outMeta(), false);
                     }
+
+                    if (mx >= bubX - 18 && mx < bubX + blk.bubbleW && my >= cursorY && my < cursorY + blk.bubbleH
+                            && my >= listY && my < listBottom) {
+                        clickZones.add(new ShabaoUiStyle.ActionZone(
+                                ShabaoUiStyle.drawGhostSprite(ctx, bubX - 17, cursorY + 2, 14,
+                                        ShabaoUiStyle.ICON_COPY, th.faint(), th.accent(), th, mx, my),
+                                () -> copyText(b.text()), "复制内容"));
+                    }
+
                     cursorY += blk.bubbleH;
                 }
             }
@@ -569,12 +715,46 @@ public final class CompanionChatScreen extends Screen {
 
         ctx.disableScissor();
 
+        // 复制成功轻提示胶囊
+        if (System.currentTimeMillis() < copyToastUntilMs) {
+            String msg = "已复制到剪贴板";
+            int tw = this.textRenderer.getWidth(msg) + 14;
+            int tx = chatX + (chatW - tw) / 2;
+            int ty = listBottom - 18;
+            ctx.fill(tx, ty, tx + tw, ty + 13, th.serviceBg());
+            ctx.drawText(this.textRenderer, msg, tx + 7, ty + 3, th.serviceFg(), false);
+        }
+
+        // 回到底部 ↓ 浮动按钮
+        if (!stickToBottom && maxScrollPx - scrollPx > 24) {
+            int jx = chatX + chatW - 24;
+            int jy = listBottom - 22;
+            ShabaoUiStyle.box(ctx, jx, jy, 18, 18, th.band(), th.outerBorder());
+            boolean jh = mx >= jx && mx < jx + 18 && my >= jy && my < jy + 18;
+            if (jh) ctx.fill(jx + 1, jy + 1, jx + 17, jy + 17, th.hoverWash());
+            ShabaoUiStyle.drawSprite(ctx, ShabaoUiStyle.ICON_CHEVRON_DOWN, jx + 3, jy + 3, 12,
+                    jh ? th.accent() : th.textDim());
+            clickZones.add(new ShabaoUiStyle.ActionZone(
+                    new ShabaoUiStyle.Rect(jx, jy, 18, 18),
+                    () -> {
+                        stickToBottom = true;
+                        scrollPx = maxScrollPx;
+                    }, "回到底部"));
+        }
+
         if (maxScrollPx > 0) {
             int trackH = Math.max(16, listH - 6);
             int thumbH = Math.max(14, (int) ((float) listH / Math.max(listH, totalH) * trackH));
             int thumbY = listY + 3 + (int) ((float) scrollPx / maxScrollPx * (trackH - thumbH));
             ctx.fill(chatX + chatW - 4, thumbY, chatX + chatW - 2, thumbY + thumbH,
                     (th.dark() ? 0x60FFFFFF : 0x50000000));
+        }
+    }
+
+    private void copyText(String text) {
+        if (this.client != null && text != null) {
+            this.client.keyboard.setClipboard(text);
+            copyToastUntilMs = System.currentTimeMillis() + 1400L;
         }
     }
 
@@ -616,8 +796,8 @@ public final class CompanionChatScreen extends Screen {
         } else {
             summary = "调用 " + toolCount + " 个工具";
         }
-        String arrow = expanded ? " ▾" : " ▸";
-        int headerW = Math.min(maxW, Math.max(96, 22 + this.textRenderer.getWidth(summary + arrow) + 8));
+        String arrow = expanded ? "▾" : "▸";
+        int headerW = Math.min(maxW, Math.max(108, 22 + this.textRenderer.getWidth(summary) + 18));
 
         if (!expanded) {
             return new ChipLayout(summary, arrow, toolCount > 0, hasError, headerW, 15, List.of());
@@ -625,25 +805,26 @@ public final class CompanionChatScreen extends Screen {
 
         int bodyMaxW = maxW;
         List<ChipDetailLine> lines = new ArrayList<>();
-        for (CompanionUiState.TraceStep s : traces) {
+        for (int idx = 0; idx < traces.size(); idx++) {
+            CompanionUiState.TraceStep s = traces.get(idx);
             if ("thought".equals(s.kind())) {
-                lines.add(new ChipDetailLine(Text.literal("💭 " + s.title()).asOrderedText(), "thought_head"));
-                for (OrderedText ot : wrapText(s.detail(), bodyMaxW - 12)) {
-                    lines.add(new ChipDetailLine(ot, "body"));
+                lines.add(new ChipDetailLine(Text.literal("思考 · " + s.title()).asOrderedText(), "thought_head"));
+                for (OrderedText ot : wrapText(s.detail(), bodyMaxW - 14)) {
+                    lines.add(new ChipDetailLine(ot, "thought_body"));
                 }
             } else {
                 String prefix = "err".equals(s.status()) ? "✗ " : "running".equals(s.status()) ? "⟳ " : "✓ ";
                 String head = prefix + s.title() + (s.durationMs() > 0 ? " (" + s.durationMs() + "ms)" : "");
                 String kind = "err".equals(s.status()) ? "tool_err" : "tool_ok";
-                lines.add(new ChipDetailLine(Text.literal(ellipsize(head, bodyMaxW - 12)).asOrderedText(), kind));
+                lines.add(new ChipDetailLine(Text.literal(ellipsize(head, bodyMaxW - 14)).asOrderedText(), kind));
                 if (s.detail() != null && !s.detail().isBlank()) {
-                    for (OrderedText ot : wrapText(s.detail(), bodyMaxW - 18)) {
+                    for (OrderedText ot : wrapText(s.detail(), bodyMaxW - 20)) {
                         lines.add(new ChipDetailLine(ot, "detail"));
                     }
                 }
             }
         }
-        int totalH = 16 + lines.size() * ShabaoUiStyle.LINE_H + 4;
+        int totalH = 19 + lines.size() * ShabaoUiStyle.LINE_H + 5;
         return new ChipLayout(summary, arrow, toolCount > 0, hasError, bodyMaxW, totalH, lines);
     }
 
@@ -664,9 +845,10 @@ public final class CompanionChatScreen extends Screen {
         ShabaoUiStyle.drawSprite(ctx,
                 chip.hasTool ? ShabaoUiStyle.ICON_PLUG : ShabaoUiStyle.ICON_CPU,
                 x + 6, y + 2, 10, barCol);
-        String clipped = ellipsize(chip.summary, w - 30) + chip.arrow;
+        String clipped = ellipsize(chip.summary, w - 34);
         ctx.drawText(this.textRenderer, clipped, x + 20, y + 3,
                 chip.hasError ? th.danger() : th.textDim(), false);
+        ctx.drawText(this.textRenderer, chip.arrow, x + w - 11, y + 3, th.faint(), false);
 
         if (my >= listY && my < listBottom) {
             clickZones.add(new ShabaoUiStyle.ActionZone(
@@ -676,16 +858,18 @@ public final class CompanionChatScreen extends Screen {
         }
 
         if (!chip.lines.isEmpty()) {
-            int ly = y + 16;
+            ShabaoUiStyle.hline(ctx, x + 4, y + 15, w - 8, th.divider());
+            int ly = y + 19;
             for (ChipDetailLine line : chip.lines) {
                 int col = switch (line.role) {
                     case "thought_head" -> th.thoughtBar();
+                    case "thought_body" -> th.text();
                     case "tool_ok" -> th.ok();
                     case "tool_err" -> th.danger();
-                    case "detail" -> th.faint();
+                    case "detail" -> th.textDim();
                     default -> th.textDim();
                 };
-                int indent = "detail".equals(line.role) ? 12 : 6;
+                int indent = "detail".equals(line.role) ? 14 : 8;
                 ctx.drawText(this.textRenderer, line.text, x + indent, ly, col, false);
                 ly += ShabaoUiStyle.LINE_H;
             }

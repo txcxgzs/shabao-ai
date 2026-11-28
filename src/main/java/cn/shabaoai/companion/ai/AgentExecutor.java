@@ -1483,8 +1483,18 @@ public final class AgentExecutor {
             case RESUME_WAIT -> "resume_wait 恢复等待中的目标";
             case RELATIONSHIP -> "relationship 关系动作 " + a.relationshipAction;
             case SOCIAL_INTERACTION -> "social_interaction 身体互动 " + a.socialInteractionAction;
-            case MCP_CALL -> "mcp " + a.queryBlockId;
+            case MCP_CALL -> "MCP · " + formatMcpToolLabel(a.queryBlockId);
         };
+    }
+
+    private static String formatMcpToolLabel(String exposedName) {
+        if (exposedName == null || exposedName.isBlank()) return "tool";
+        String clean = exposedName.startsWith("mcp_") ? exposedName.substring(4) : exposedName;
+        int sep = clean.indexOf('_');
+        if (sep > 0 && sep < clean.length() - 1) {
+            return clean.substring(0, sep) + "/" + clean.substring(sep + 1);
+        }
+        return clean;
     }
 
     /**

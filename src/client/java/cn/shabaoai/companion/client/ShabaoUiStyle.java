@@ -48,6 +48,10 @@ final class ShabaoUiStyle {
     static final Identifier ICON_MESSAGE = sprite("icon_message");
     static final Identifier ICON_ROBOT = sprite("icon_robot");
     static final Identifier ICON_MORE = sprite("icon_more");
+    static final Identifier ICON_SETTINGS = sprite("icon_settings");
+    static final Identifier ICON_BACK = sprite("icon_back");
+    static final Identifier ICON_COPY = sprite("icon_copy");
+    static final Identifier ICON_CHEVRON_DOWN = sprite("chevron_down");
 
     private static Identifier sprite(String name) {
         return Identifier.of("shabao_ai", "textures/gui/sprites/" + name + ".png");
