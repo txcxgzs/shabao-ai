@@ -87,8 +87,6 @@ assert '%s' in prompt and '%d' in prompt, '缺少占位符'
 # 动态角色名不写进密文模板，而由 Java 在每轮按 ModConfig 安全注入；同时锁定核心身份。
 executor = open(os.path.join(ROOT, 'src', 'main', 'java', 'cn', 'shabaoai', 'companion', 'ai',
                              'AgentExecutor.java'), encoding='utf-8').read()
-llm_client = open(os.path.join(ROOT, 'src', 'main', 'java', 'cn', 'shabaoai', 'companion', 'ai',
-                               'LlmClient.java'), encoding='utf-8').read()
 config = open(os.path.join(ROOT, 'src', 'main', 'java', 'cn', 'shabaoai', 'companion', 'config',
                            'ModConfig.java'), encoding='utf-8').read()
 interaction_manager = open(os.path.join(ROOT, 'src', 'main', 'java', 'cn', 'shabaoai', 'companion', 'ai',
@@ -97,9 +95,8 @@ guard_core = open(os.path.join(ROOT, 'src', 'main', 'java', 'cn', 'shabaoai', 'c
                                'GuardCore.java'), encoding='utf-8').read()
 agent_action = open(os.path.join(ROOT, 'src', 'main', 'java', 'cn', 'shabaoai', 'companion', 'ai',
                                'AgentAction.java'), encoding='utf-8').read()
-for source in (executor, llm_client):
-    assert '你本质上始终是 shabao' in source and 'txcxgzs(ban)' in source, '模型入口缺少固定核心身份'
-    assert 'configuredName' in source and 'toJson(configuredName)' in source, '模型入口缺少安全的动态名字注入'
+assert '你本质上始终是 shabao' in executor and 'txcxgzs(ban)' in executor, '模型入口缺少固定核心身份'
+assert 'configuredName' in executor and 'toJson(configuredName)' in executor, '模型入口缺少安全的动态名字注入'
 assert 'companionEntityName' in config and 'CORE_IDENTITY = "shabao"' in config, '实体名牌缺少 shabao 核心标识'
 assert 'DEFAULT_COMPANION_NAME.equals(displayName)' in config, '默认名称沙包不应附加 (shabao) 后缀'
 assert 'state.foregroundTurnId()' in executor and 'UUID.randomUUID().toString()' in executor, '前台关系工具没有使用真实回合 ID'

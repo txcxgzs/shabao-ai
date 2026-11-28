@@ -21,6 +21,8 @@
   "tooltip.shabao_ai.mcpEndpoint": "HTTP 填完整 URL；stdio 填可执行命令（如 npx / python / uvx）。",
   "field.shabao_ai.mcpArgs": "Stdio 命令参数（空格分隔）",
   "tooltip.shabao_ai.mcpArgs": "仅 stdio 传输使用；HTTP 服务可留空。",
+  "field.shabao_ai.mcpHeaders": "HTTP 请求头（分号分隔 Key: Value）",
+  "tooltip.shabao_ai.mcpHeaders": "仅 HTTP 传输使用，例如 Authorization: Bearer xxx; X-Api-Key: yyy。",
   "field.shabao_ai.mcpRemove": "删除该服务",
   "tooltip.shabao_ai.mcpRemove": "开启后将在点击“保存并退出”时从列表移除此服务。",
   "field.shabao_ai.mcpNewName": "新服务名称（留空则不添加）",
@@ -28,6 +30,7 @@
   "field.shabao_ai.mcpNewTransport": "新服务传输方式",
   "field.shabao_ai.mcpNewEndpoint": "新服务 URL 或命令",
   "field.shabao_ai.mcpNewArgs": "新服务 Stdio 参数（空格分隔）",
+  "field.shabao_ai.mcpNewHeaders": "新服务 HTTP 请求头（分号分隔 Key: Value）",
   "field.shabao_ai.mcpNewEnabled": "添加后立即启用",
 
   "field.shabao_ai.llmBase": "兼容 OpenAI 的 Base URL",

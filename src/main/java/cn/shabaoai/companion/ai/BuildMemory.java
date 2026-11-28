@@ -50,7 +50,7 @@ import java.util.concurrent.TimeUnit;
  * <ul>
  *   <li>每次建造的方块列表（世界绝对坐标 + 方块 ID）</li>
  *   <li>建筑描述（LLM 的 thought）</li>
- *   <li>任务 todo 列表</li>
+ *   <li>识别到的可站立楼层 Y 列表</li>
  * </ul>
  *
  * <p>AI 启动新任务时，记忆注入到上下文，让 AI 知道"我之前在世界哪里建了什么"。
@@ -72,9 +72,9 @@ public final class BuildMemory {
     private static final ConcurrentHashMap<UUID, PlayerMemory> MEMORIES = new ConcurrentHashMap<>();
 
     /** 单个玩家的记忆。origin 只用于参考，方块坐标已是世界绝对坐标。 */
-    public record PlayerMemory(List<BuildRecord> builds, List<String> todos, List<Integer> floorYs) {
+    public record PlayerMemory(List<BuildRecord> builds, List<Integer> floorYs) {
         public PlayerMemory() {
-            this(new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
+            this(new ArrayList<>(), new ArrayList<>());
         }
     }
 
@@ -294,7 +294,7 @@ public final class BuildMemory {
         List<Integer> sortedFloors = new ArrayList<>(merged);
         Collections.sort(sortedFloors);
         MEMORIES.put(playerUuid,
-                new PlayerMemory(memory.builds(), memory.todos(), sortedFloors));
+                new PlayerMemory(memory.builds(), sortedFloors));
     }
 
     /**
@@ -486,13 +486,10 @@ public final class BuildMemory {
                 if (memory != null) {
                     // 兼容旧JSON：floorYs 字段可能不存在（null），填充空列表避免 NPE
                     if (memory.floorYs() == null) {
-                        memory = new PlayerMemory(memory.builds(), memory.todos(), new ArrayList<>());
+                        memory = new PlayerMemory(memory.builds(), new ArrayList<>());
                     }
                     if (memory.builds() == null) {
-                        memory = new PlayerMemory(new ArrayList<>(), memory.todos(), memory.floorYs());
-                    }
-                    if (memory.todos() == null) {
-                        memory = new PlayerMemory(memory.builds(), new ArrayList<>(), memory.floorYs());
+                        memory = new PlayerMemory(new ArrayList<>(), memory.floorYs());
                     }
                     // 【P2-K】兼容旧JSON：BuildRecord 的 components 字段可能不存在（null），
                     // 逐条修复为不变量（非空列表），否则 getSummary/合并时判空逻辑到处都是
@@ -511,7 +508,7 @@ public final class BuildMemory {
                             }
                         }
                         if (changed) {
-                            memory = new PlayerMemory(fixed, memory.todos(), memory.floorYs());
+                            memory = new PlayerMemory(fixed, memory.floorYs());
                         }
                     }
                     MEMORIES.put(playerUuid, memory);

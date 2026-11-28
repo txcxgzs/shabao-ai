@@ -77,10 +77,16 @@ dependencies {
     // 玩家第三人称互动姿态 Mixin 的编译期 refmap 处理器；运行时由 Fabric Loader 提供。
     annotationProcessor files(mixinProcessorJar)
     clientAnnotationProcessor files(mixinProcessorJar)
-    testAnnotationProcessor files(mixinProcessorJar)
+    testImplementation files("libs/fabric-loader-${project.loader_version}.jar")
 
     // ProGuard：内测版代码混淆（仅构建期工具，不进入模组依赖）
     proguard 'com.guardsquare:proguard-base:7.6.1'
+}
+
+tasks.register('unitTest', JavaExec) {
+    dependsOn 'testClasses'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'cn.shabaoai.companion.ai.PureUnitTestRunner'
 }
 
 processResources {

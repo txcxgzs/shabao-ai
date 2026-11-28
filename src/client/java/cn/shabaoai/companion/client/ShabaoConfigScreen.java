@@ -347,6 +347,11 @@ public final class ShabaoConfigScreen {
                     .setTooltip(text("tooltip.shabao_ai.mcpArgs", "仅 stdio 传输使用；HTTP 服务可留空。"))
                     .setSaveConsumer(v -> d.args = v == null ? "" : v.trim())
                     .build());
+            cat.addEntry(eb.startStrField(text("field.shabao_ai.mcpHeaders", "HTTP 请求头（分号分隔 Key: Value）"), d.headersText)
+                    .setDefaultValue(d.headersText)
+                    .setTooltip(text("tooltip.shabao_ai.mcpHeaders", "仅 HTTP 传输使用，例如 Authorization: Bearer xxx; X-Api-Key: yyy。"))
+                    .setSaveConsumer(v -> d.headersText = v == null ? "" : v.trim())
+                    .build());
             cat.addEntry(eb.startBooleanToggle(text("field.shabao_ai.mcpRemove", "删除该服务"), false)
                     .setDefaultValue(false)
                     .setTooltip(text("tooltip.shabao_ai.mcpRemove", "开启后将在点击“保存并退出”时从列表移除此服务。"))
@@ -377,6 +382,11 @@ public final class ShabaoConfigScreen {
                 .setDefaultValue("")
                 .setTooltip(text("tooltip.shabao_ai.mcpArgs", "仅 stdio 传输使用；HTTP 服务可留空。"))
                 .setSaveConsumer(v -> h.newMcpArgs = v == null ? "" : v.trim())
+                .build());
+        cat.addEntry(eb.startStrField(text("field.shabao_ai.mcpNewHeaders", "新服务 HTTP 请求头（分号分隔 Key: Value）"), h.newMcpHeaders)
+                .setDefaultValue("")
+                .setTooltip(text("tooltip.shabao_ai.mcpHeaders", "仅 HTTP 传输使用，例如 Authorization: Bearer xxx; X-Api-Key: yyy。"))
+                .setSaveConsumer(v -> h.newMcpHeaders = v == null ? "" : v.trim())
                 .build());
         cat.addEntry(eb.startBooleanToggle(text("field.shabao_ai.mcpNewEnabled", "添加后立即启用"), h.newMcpEnabled)
                 .setDefaultValue(true)
@@ -544,6 +554,7 @@ public final class ShabaoConfigScreen {
         McpTransport newMcpTransport = McpTransport.HTTP;
         String newMcpEndpoint = "";
         String newMcpArgs = "";
+        String newMcpHeaders = "";
         boolean newMcpEnabled = true;
     }
 
@@ -551,12 +562,14 @@ public final class ShabaoConfigScreen {
         List<ModConfig.McpServer> out = new ArrayList<>();
         for (McpDraft d : h.mcpDrafts) {
             if (d.remove || d.name.isBlank()) continue;
-            out.add(toMcpServer(d.name, d.transport, d.endpoint, d.args, d.headers, d.enabled));
+            out.add(toMcpServer(d.name, d.transport, d.endpoint, d.args,
+                    McpClientManager.parseHeadersText(d.headersText), d.enabled));
         }
         if (h.newMcpName != null && !h.newMcpName.isBlank()
                 && h.newMcpEndpoint != null && !h.newMcpEndpoint.isBlank()) {
             out.add(toMcpServer(h.newMcpName.trim(), h.newMcpTransport,
-                    h.newMcpEndpoint.trim(), h.newMcpArgs, Map.of(), h.newMcpEnabled));
+                    h.newMcpEndpoint.trim(), h.newMcpArgs,
+                    McpClientManager.parseHeadersText(h.newMcpHeaders), h.newMcpEnabled));
         }
         return out;
     }
@@ -583,7 +596,7 @@ public final class ShabaoConfigScreen {
         McpTransport transport;
         String endpoint;
         String args;
-        final Map<String, String> headers;
+        String headersText;
         boolean enabled;
         boolean remove;
 
@@ -597,7 +610,7 @@ public final class ShabaoConfigScreen {
                 this.endpoint = s.url() == null ? "" : s.url().trim();
                 this.args = "";
             }
-            this.headers = s.headers() == null ? Map.of() : new LinkedHashMap<>(s.headers());
+            this.headersText = McpClientManager.formatHeadersText(s.headers());
             this.enabled = s.enabled();
         }
     }

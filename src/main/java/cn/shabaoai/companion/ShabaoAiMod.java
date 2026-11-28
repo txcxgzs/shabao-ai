@@ -301,7 +301,18 @@ public final class ShabaoAiMod implements ModInitializer {
     public static void sendClientMeta(ServerPlayerEntity player) {
         if (player == null || player.isRemoved()) return;
         StringBuilder sb = new StringBuilder();
-        for (var t : cn.shabaoai.companion.ai.mcp.McpClientManager.get().snapshotTools()) {
+        var mcp = cn.shabaoai.companion.ai.mcp.McpClientManager.get();
+        for (var st : mcp.snapshotStatuses()) {
+            String cleanName = st.name().replace('\t', ' ').replace('\n', ' ');
+            String cleanTr = st.transport().replace('\t', ' ').replace('\n', ' ');
+            String cleanErr = st.error() == null ? "" : st.error().replace('\t', ' ').replace('\n', ' ');
+            sb.append("#STATUS\t").append(cleanName).append('\t')
+                    .append(cleanTr).append('\t')
+                    .append(st.enabled()).append('\t')
+                    .append(st.toolCount()).append('\t')
+                    .append(cleanErr).append('\n');
+        }
+        for (var t : mcp.snapshotTools()) {
             String desc = t.description() == null ? "" : t.description().replace('\n', ' ').replace('\t', ' ');
             sb.append(t.serverName()).append('\t')
                     .append(t.remoteName()).append('\t')

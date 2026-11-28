@@ -43,6 +43,7 @@ public final class CompanionUiState {
     private static final List<TraceStep> IN_FLIGHT_TRACES = new ArrayList<>();
     private static final Set<Integer> EXPANDED_TRACE_IDS = new HashSet<>();
     private static final List<McpClientManager.ToolInfo> SYNCED_MCP_TOOLS = new ArrayList<>();
+    private static final List<McpClientManager.ServerStatus> SYNCED_MCP_STATUSES = new ArrayList<>();
     private static volatile boolean mcpMetaSynced = false;
     private static volatile boolean llmConfigured = true;
 
@@ -179,6 +180,7 @@ public final class CompanionUiState {
         IN_FLIGHT_TRACES.clear();
         EXPANDED_TRACE_IDS.clear();
         SYNCED_MCP_TOOLS.clear();
+        SYNCED_MCP_STATUSES.clear();
         mcpMetaSynced = false;
         llmConfigured = true;
         lastReasoning = "";
@@ -193,9 +195,23 @@ public final class CompanionUiState {
         mcpMetaSynced = true;
         llmConfigured = !"unconfigured".equals(title);
         SYNCED_MCP_TOOLS.clear();
+        SYNCED_MCP_STATUSES.clear();
         if (body == null || body.isBlank()) return;
         for (String line : body.split("\\r?\\n")) {
             if (line.isBlank()) continue;
+            if (line.startsWith("#STATUS\t")) {
+                String[] sp = line.split("\t", 6);
+                String name = sp.length > 1 ? sp[1] : "mcp";
+                String transport = sp.length > 2 ? sp[2] : "http";
+                boolean enabled = sp.length > 3 && Boolean.parseBoolean(sp[3]);
+                int count = 0;
+                if (sp.length > 4) {
+                    try { count = Integer.parseInt(sp[4]); } catch (NumberFormatException ignored) {}
+                }
+                String err = sp.length > 5 ? sp[5] : "";
+                SYNCED_MCP_STATUSES.add(new McpClientManager.ServerStatus(name, transport, enabled, count, err));
+                continue;
+            }
             String[] parts = line.split("\t", 4);
             String srv = parts.length > 0 ? parts[0] : "mcp";
             String remote = parts.length > 1 ? parts[1] : "";
@@ -210,6 +226,13 @@ public final class CompanionUiState {
             return Collections.unmodifiableList(new ArrayList<>(SYNCED_MCP_TOOLS));
         }
         return McpClientManager.get().snapshotTools();
+    }
+
+    public static synchronized List<McpClientManager.ServerStatus> snapshotMcpStatuses() {
+        if (mcpMetaSynced) {
+            return Collections.unmodifiableList(new ArrayList<>(SYNCED_MCP_STATUSES));
+        }
+        return McpClientManager.get().snapshotStatuses();
     }
 
     public static boolean isLlmConfigured() {

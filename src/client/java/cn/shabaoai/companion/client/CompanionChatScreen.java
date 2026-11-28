@@ -380,10 +380,31 @@ public final class CompanionChatScreen extends Screen {
         ctx.enableScissor(hx, bodyY, hx + hw, bodyY + bodyH);
         int y = bodyY + 10;
         List<McpClientManager.ToolInfo> tools = CompanionUiState.snapshotMcpTools();
+        List<McpClientManager.ServerStatus> statuses = CompanionUiState.snapshotMcpStatuses();
         ctx.drawText(this.textRenderer,
                 "外部 MCP 工具 (" + tools.size() + ")",
                 chatX + 12, y, th.accent(), false);
         y += 14;
+
+        // 展示连接异常或已配置的 MCP 服务状态，方便直接排查端点或 Headers 问题
+        for (McpClientManager.ServerStatus st : statuses) {
+            if (y >= bodyY + bodyH - 42) break;
+            if (st.error() != null && !st.error().isBlank()) {
+                List<OrderedText> errLines = wrapText(st.error(), hw - 32);
+                int cardH = 16 + Math.min(2, errLines.size()) * ShabaoUiStyle.LINE_H;
+                ctx.fill(chatX + 10, y, chatX + hw - 8, y + cardH, th.thoughtWash());
+                ctx.fill(chatX + 10, y, chatX + 12, y + cardH, th.danger());
+                ctx.drawText(this.textRenderer,
+                        ellipsize("[连接失败] " + st.name() + " (" + st.transport() + ")", hw - 32),
+                        chatX + 17, y + 4, th.danger(), false);
+                int ey = y + 15;
+                for (int li = 0; li < Math.min(2, errLines.size()); li++) {
+                    ctx.drawText(this.textRenderer, errLines.get(li), chatX + 17, ey, th.textDim(), false);
+                    ey += ShabaoUiStyle.LINE_H;
+                }
+                y += cardH + 4;
+            }
+        }
 
         if (tools.isEmpty()) {
             for (OrderedText ot : wrapText("当前未连接外部 MCP 工具。可在右上角设置（MCP 扩展工具页）或 config/shabao-ai.json 中添加 HTTP / stdio 服务。", hw - 24)) {

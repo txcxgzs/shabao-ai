@@ -66,6 +66,7 @@ public final class McpClientManager {
 
     private final Map<String, ServerLink> links = new ConcurrentHashMap<>();
     private final Map<String, RegisteredTool> toolsByExposedName = new ConcurrentHashMap<>();
+    private final List<ServerStatus> lastStatuses = new ArrayList<>();
 
     private record RegisteredTool(
             String exposedName,
@@ -262,23 +263,36 @@ public final class McpClientManager {
     /** 按配置重新连接全部启用的 MCP 服务并刷新可用工具列表 */
     public synchronized void refresh(List<ModConfig.McpServer> servers) {
         shutdownAll();
+        lastStatuses.clear();
         if (servers == null || servers.isEmpty()) return;
 
         for (ModConfig.McpServer cfg : servers) {
-            if (cfg == null || !cfg.enabled() || cfg.name() == null || cfg.name().isBlank()) continue;
+            if (cfg == null || cfg.name() == null || cfg.name().isBlank()) continue;
             String sName = cfg.name().trim();
+            String transport = cfg.transport() == null ? "http" : cfg.transport().trim();
+            if (!cfg.enabled()) {
+                lastStatuses.add(new ServerStatus(sName, transport, false, 0, ""));
+                continue;
+            }
             try {
                 ServerLink link = createLink(cfg);
-                if (link == null) continue;
+                if (link == null) {
+                    lastStatuses.add(new ServerStatus(sName, transport, true, 0, "未配置有效的 URL 或命令"));
+                    continue;
+                }
                 initializeHandshake(link);
                 List<RegisteredTool> discovered = fetchTools(sName, link);
                 links.put(sName, link);
                 for (RegisteredTool t : discovered) {
                     toolsByExposedName.put(t.exposedName(), t);
                 }
+                lastStatuses.add(new ServerStatus(sName, transport, true, discovered.size(), ""));
                 AgentLogger.logInfo("MCP 服务已连接: " + sName + " (" + cfg.transport() + ") 工具数=" + discovered.size());
             } catch (Exception e) {
-                AgentLogger.logError(0, "MCP 服务连接失败 [" + sName + "]: " + e.getMessage());
+                String msg = e.getMessage() != null && !e.getMessage().isBlank()
+                        ? e.getMessage() : e.getClass().getSimpleName();
+                lastStatuses.add(new ServerStatus(sName, transport, true, 0, msg));
+                AgentLogger.logError(0, "MCP 服务连接失败 [" + sName + "]: " + msg);
             }
         }
     }
@@ -292,6 +306,40 @@ public final class McpClientManager {
     }
 
     public record ToolInfo(String serverName, String remoteName, String exposedName, String description) {}
+    public record ServerStatus(String name, String transport, boolean enabled, int toolCount, String error) {}
+
+    public synchronized List<ServerStatus> snapshotStatuses() {
+        return List.copyOf(lastStatuses);
+    }
+
+    /** 解析 "Key: Value; Key2: Value2" 形式的 HTTP 请求头文本。 */
+    public static Map<String, String> parseHeadersText(String raw) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (raw == null || raw.isBlank()) return out;
+        for (String entry : raw.split("[;\r\n]+")) {
+            String trimmed = entry.trim();
+            if (trimmed.isEmpty()) continue;
+            int colon = trimmed.indexOf(':');
+            if (colon <= 0) continue;
+            String k = trimmed.substring(0, colon).trim();
+            String v = trimmed.substring(colon + 1).trim();
+            if (!k.isEmpty()) out.put(k, v);
+        }
+        return out;
+    }
+
+    /** 把 HTTP 请求头 Map 序列化为单行可读的 "Key: Value; Key2: Value2" 字符串。 */
+    public static String formatHeadersText(Map<String, String> headers) {
+        if (headers == null || headers.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (var e : headers.entrySet()) {
+            if (e.getKey() == null || e.getKey().isBlank()) continue;
+            if (sb.length() > 0) sb.append("; ");
+            sb.append(e.getKey().trim()).append(": ")
+                    .append(e.getValue() == null ? "" : e.getValue().trim());
+        }
+        return sb.toString();
+    }
 
     public synchronized List<ToolInfo> snapshotTools() {
         List<ToolInfo> out = new ArrayList<>();
