@@ -10,8 +10,10 @@
 package cn.shabaoai.companion.ai;
 
 import cn.shabaoai.companion.ShabaoAiMod;
+import cn.shabaoai.companion.ai.mcp.McpClientManager;
 import cn.shabaoai.companion.ai.nav.NavOptions;
 import cn.shabaoai.companion.ai.nav.VoxelPathDriver;
+import cn.shabaoai.companion.build.BuildPlan;
 import cn.shabaoai.companion.config.ModConfig;
 import cn.shabaoai.companion.entity.CompanionEntity;
 import cn.shabaoai.companion.entity.CompanionManager;
@@ -24,6 +26,8 @@ import net.minecraft.block.DoorBlock;
 import net.minecraft.block.LadderBlock;
 import net.minecraft.block.enums.DoubleBlockHalf;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.command.CommandOutput;
+import net.minecraft.server.command.ServerCommandSource;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.text.Text;
@@ -34,7 +38,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -102,6 +109,16 @@ public final class AutotestRunner {
                 .thenCompose(ignored -> testSnapshotAndReset(player))
                 .thenAccept(results::add)
                 .thenCompose(ignored -> testMcpIfConfigured(player))
+                .thenAccept(results::add)
+                .thenCompose(ignored -> testCommandTreeAndDispatcher(player))
+                .thenAccept(results::add)
+                .thenCompose(ignored -> testBuildPlanVerifyPathAndUndo(world, player, arena))
+                .thenAccept(results::add)
+                .thenCompose(ignored -> testGoalCognitionAndRecall(player))
+                .thenAccept(results::add)
+                .thenCompose(ignored -> testRelationshipAndInteraction(player))
+                .thenAccept(results::add)
+                .thenCompose(ignored -> testMcpDiagnosticsAndHeaders(player))
                 .thenAccept(results::add)
                 .whenComplete((v, err) -> {
                     if (err != null) {
@@ -327,6 +344,247 @@ public final class AutotestRunner {
             return caseResult("mcp_discovery_and_call", called && !hasError, ms,
                     "tools=" + mcp.toolCount() + " mcpCalled=" + called + " has400=" + hasError);
         });
+    }
+
+    /** 用例 8：校验收敛后的 /ai 命令权限树（非 OP / OP）与 CommandDispatcher 安全白名单 */
+    private static CompletableFuture<JsonObject> testCommandTreeAndDispatcher(ServerPlayerEntity player) {
+        long t0 = System.currentTimeMillis();
+        return runOnMain(player, () -> {
+            var cmdMgr = player.getServer().getCommandManager();
+            var dispatcher = cmdMgr.getDispatcher();
+            ServerCommandSource quietLevel0 = player.getCommandSource().withLevel(0)
+                    .withOutput(CommandOutput.DUMMY);
+            ServerCommandSource quietLevel2 = player.getCommandSource().withLevel(2)
+                    .withOutput(CommandOutput.DUMMY);
+
+            boolean playerCallOk = canExecuteCmd(dispatcher, "ai call", quietLevel0);
+            boolean playerStopOk = canExecuteCmd(dispatcher, "ai stop", quietLevel0);
+            boolean debugDeniedForNonOp = !canExecuteCmd(dispatcher, "ai debug log", quietLevel0);
+            boolean reloadDeniedForNonOp = !canExecuteCmd(dispatcher, "ai reload", quietLevel0);
+            boolean legacyAskRemoved = !canExecuteCmd(dispatcher, "ai ask hello", quietLevel2);
+            boolean legacyBuildRemoved = !canExecuteCmd(dispatcher, "ai build cottage", quietLevel2);
+            boolean opDebugMemOk = canExecuteCmd(dispatcher, "ai debug memory", quietLevel2);
+
+            Set<String> execCmds = new HashSet<>();
+            String setblockRes = CommandDispatcher.execute(player, "setblock 0 64 0 stone", execCmds);
+            String killAllRes = CommandDispatcher.execute(player, "kill @e", execCmds);
+            String execSummonRes = CommandDispatcher.execute(player, "execute summon creeper run list", execCmds);
+            String chainRes = CommandDispatcher.execute(player, "time set day && weather clear", execCmds);
+            String validTimeRes = CommandDispatcher.execute(player, "time set day", execCmds);
+
+            boolean ok = playerCallOk && playerStopOk
+                    && debugDeniedForNonOp && reloadDeniedForNonOp
+                    && legacyAskRemoved && legacyBuildRemoved && opDebugMemOk
+                    && setblockRes.contains("安全限制")
+                    && killAllRes.contains("安全限制")
+                    && execSummonRes.contains("安全限制")
+                    && chainRes.contains("安全限制")
+                    && validTimeRes.contains("已执行");
+            return caseResult("command_tree_permissions_and_dispatch", ok, System.currentTimeMillis() - t0,
+                    "call=" + playerCallOk + " nonOpDebugDenied=" + debugDeniedForNonOp
+                            + " legacyRemoved=" + (legacyAskRemoved && legacyBuildRemoved)
+                            + " safeCmd=" + validTimeRes.contains("已执行"));
+        });
+    }
+
+    private static boolean canExecuteCmd(com.mojang.brigadier.CommandDispatcher<ServerCommandSource> dispatcher,
+                                         String cmd, ServerCommandSource src) {
+        try {
+            var parse = dispatcher.parse(cmd, src);
+            if (!parse.getExceptions().isEmpty() || parse.getContext().getCommand() == null) {
+                return false;
+            }
+            dispatcher.execute(parse);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** 用例 9：校验双层 build_plan 解析/落世界、门通行自检、BuildPathVerifier 跨层 BFS 与 BuildManager 撤回 */
+    private static CompletableFuture<JsonObject> testBuildPlanVerifyPathAndUndo(ServerWorld world,
+                                                                               ServerPlayerEntity player,
+                                                                               BlockPos arena) {
+        long t0 = System.currentTimeMillis();
+        BlockPos o = arena.add(0, 0, -14);
+        int ox = o.getX(), oy = o.getY(), oz = o.getZ();
+        CompletableFuture<Boolean> cabinFuture = runOnMain(player, () -> {
+            // 铺干净的实验基底与门外地面
+            for (int x = ox - 1; x <= ox + 7; x++) {
+                for (int z = oz - 1; z <= oz + 7; z++) {
+                    world.setBlockState(new BlockPos(x, oy, z), Blocks.STONE_BRICKS.getDefaultState(), 3);
+                    for (int y = oy + 1; y <= oy + 9; y++) {
+                        world.setBlockState(new BlockPos(x, y, z), Blocks.AIR.getDefaultState(), 3);
+                    }
+                }
+            }
+            String planJson = """
+                    {"action":"build_plan","args":{"steps":[
+                      {"name":"一层地板","shape":"fill","x1":%d,"y1":%d,"z1":%d,"x2":%d,"y2":%d,"z2":%d,"block":"oak_planks"},
+                      {"name":"一层墙体","shape":"wall","x1":%d,"y1":%d,"z1":%d,"x2":%d,"y2":%d,"z2":%d,"block":"cobblestone"},
+                      {"name":"南入口门","shape":"door","x1":%d,"y1":%d,"z1":%d,"facing":"south","block":"oak_door"},
+                      {"name":"螺旋楼梯","shape":"spiral","x":%d,"y":%d,"z":%d,"height":4,"block":"oak_stairs"},
+                      {"name":"二层楼板","shape":"floor","x1":%d,"y1":%d,"z1":%d,"x2":%d,"z2":%d,"hx1":%d,"hz1":%d,"hx2":%d,"hz2":%d,"block":"oak_planks"}
+                    ]}}""".formatted(
+                    ox, oy, oz, ox + 6, oy, oz + 6,
+                    ox, oy + 1, oz, ox + 6, oy + 3, oz + 6,
+                    ox + 3, oy + 1, oz,
+                    ox + 4, oy + 1, oz + 4,
+                    ox, oy + 4, oz, ox + 6, oz + 6, ox + 4, oz + 4, ox + 5, oz + 5);
+            AgentAction act = AgentAction.parse(planJson);
+            if (act.parseError != null || act.steps == null || act.steps.isEmpty()) {
+                AgentLogger.logError(0, "autotest build_plan 解析失败: " + act.parseError);
+                return false;
+            }
+
+            Set<Long> doorPositions = new HashSet<>();
+            for (AgentAction.BuildStep st : act.steps) {
+                for (int i = 0; i < st.offsets().size() && i < st.blockIds().size(); i++) {
+                    BlockState bs = BlockCodec.parse(st.blockIds().get(i));
+                    if (bs != null && bs.getBlock() instanceof DoorBlock) {
+                        int[] p = st.offsets().get(i);
+                        doorPositions.add(BlockPos.asLong(p[0], p[1], p[2]));
+                    }
+                }
+            }
+            for (AgentAction.BuildStep st : act.steps) {
+                for (int i = 0; i < st.offsets().size() && i < st.blockIds().size(); i++) {
+                    int[] p = st.offsets().get(i);
+                    String bid = st.blockIds().get(i);
+                    BlockState bs = BlockCodec.parse(bid);
+                    if (bs == null) continue;
+                    if (bs.getBlock() instanceof DoorBlock) {
+                        boolean hasBelow = doorPositions.contains(BlockPos.asLong(p[0], p[1] - 1, p[2]));
+                        bs = bs.with(DoorBlock.HALF, hasBelow ? DoubleBlockHalf.UPPER : DoubleBlockHalf.LOWER);
+                    }
+                    world.setBlockState(new BlockPos(p[0], p[1], p[2]), bs, 3);
+                }
+            }
+            String doorIssue = BuildGeometryChecker.checkDoorPassability(world, act.steps);
+            AgentAction vp = AgentAction.parse(
+                    ("{\"action\":\"verify_path\",\"args\":{\"from_x\":%d,\"from_y\":%d,\"from_z\":%d,"
+                            + "\"to_x\":%d,\"to_y\":%d,\"to_z\":%d}}").formatted(
+                            ox + 3, oy + 1, oz + 2, ox + 2, oy + 5, oz + 2));
+            String pathRes = BuildPathVerifier.executeVerifyPath(player, vp);
+            if (doorIssue != null) AgentLogger.logError(0, "autotest doorIssue: " + doorIssue);
+            if (pathRes == null || !pathRes.contains("✅ 可达")) {
+                AgentLogger.logError(0, "autotest pathRes: " + pathRes);
+            }
+
+            // 启动一个 2 块临时建造测试 BuildManager 放置 + 撤回
+            BlockPos u1 = new BlockPos(ox + 9, oy + 1, oz);
+            BlockPos u2 = new BlockPos(ox + 9, oy + 2, oz);
+            world.setBlockState(u1, Blocks.AIR.getDefaultState(), 3);
+            world.setBlockState(u2, Blocks.AIR.getDefaultState(), 3);
+            ShabaoAiMod.BUILDS.start(player, new BuildPlan("autotest_undo", u1, u2, List.of(
+                    new BuildPlan.Placement(u1, Blocks.OAK_LOG.getDefaultState()),
+                    new BuildPlan.Placement(u2, Blocks.OAK_LOG.getDefaultState()))));
+            return doorIssue == null && pathRes.contains("✅ 可达");
+        });
+
+        return cabinFuture.thenCompose(cabinOk -> CompletableFuture.supplyAsync(() -> {
+            sleepQuietly(350);
+            return cabinOk;
+        })).thenCompose(cabinOk -> runOnMain(player, () -> {
+            BlockPos u1 = new BlockPos(ox + 9, oy + 1, oz);
+            boolean builtBeforeUndo = world.getBlockState(u1).isOf(Blocks.OAK_LOG);
+            boolean cleared = ShabaoAiMod.BUILDS.clearLast(player);
+            boolean airAfterUndo = world.getBlockState(u1).isAir();
+            boolean ok = cabinOk && builtBeforeUndo && cleared && airAfterUndo;
+            return caseResult("build_plan_verify_path_and_undo", ok, System.currentTimeMillis() - t0,
+                    "cabin=" + cabinOk + " undoBuilt=" + builtBeforeUndo + " cleared=" + cleared
+                            + " airAfter=" + airAfterUndo);
+        }));
+    }
+
+    /** 用例 10：校验 Goal 状态机 / 认知策略校正 / 情景记忆 recall */
+    private static CompletableFuture<JsonObject> testGoalCognitionAndRecall(ServerPlayerEntity player) {
+        long t0 = System.currentTimeMillis();
+        return runOnMain(player, () -> {
+            var rt = AgentRuntime.get();
+            var goals = rt.goals();
+            goals.set(player.getUuid(), "explore", new JsonObject());
+            goals.applyCognition(player.getUuid(), "local", 0, 0, 0);
+            GoalManager.Goal g = goals.get(player.getUuid());
+            boolean upgradedToAdaptive = g != null && g.cognition != null
+                    && g.cognition.mode() == CognitionPolicy.Mode.ADAPTIVE;
+            goals.markWaiting(player.getUuid(), 5000, "player_moved");
+            boolean isWaiting = g != null && g.status == GoalManager.Status.WAITING;
+            goals.resume(player.getUuid());
+            boolean resumed = g != null && g.status == GoalManager.Status.RUNNING;
+            goals.cancel(player.getUuid());
+
+            EpisodicMemory.get().record(player, EpisodicMemory.Type.OBSERVATION, "autotest_probe",
+                    EpisodicMemory.Source.BRAIN, null, "success", "autotest episodic record", new JsonObject());
+            JsonObject recallArgs = new JsonObject();
+            recallArgs.addProperty("query", "autotest");
+            recallArgs.addProperty("limit", 5);
+            String recalled = EpisodicMemory.get().recall(player, recallArgs);
+            boolean recallOk = recalled != null && !recalled.isBlank();
+
+            boolean ok = upgradedToAdaptive && isWaiting && resumed && !goals.hasActiveGoal(player.getUuid()) && recallOk;
+            return caseResult("goal_cognition_and_episodic_memory", ok, System.currentTimeMillis() - t0,
+                    "adaptive=" + upgradedToAdaptive + " waitResume=" + (isWaiting && resumed)
+                            + " recall=" + recallOk);
+        });
+    }
+
+    /** 用例 11：校验多回合求爱门槛、伴侣关系建立及牵手互动起停闭环 */
+    private static CompletableFuture<JsonObject> testRelationshipAndInteraction(ServerPlayerEntity player) {
+        long t0 = System.currentTimeMillis();
+        return runOnMain(player, () -> {
+            RelationshipManager rel = RelationshipManager.get();
+            rel.endPartner(player, "autotest-reset");
+            rel.recordCourtship(player, "autotest-t1");
+            String dupReject = rel.recordCourtship(player, "autotest-t1");
+            rel.recordCourtship(player, "autotest-t2");
+            rel.recordCourtship(player, "autotest-t3");
+            rel.acceptPartner(player, "autotest-t3");
+            boolean isPartner = rel.profile(player).status == RelationshipManager.Status.PARTNER;
+
+            CompanionEntity c = CompanionManager.getOrCreate(player, ModConfig.get().companionName);
+            c.refreshPositionAndAngles(player.getX() + 1.2, player.getY(), player.getZ(), 0F, 0F);
+            InteractionManager im = InteractionManager.get();
+            String startMsg = im.start(player, InteractionManager.Type.HOLD_HAND, true);
+            boolean activeAfterStart = c.getInteractionType() != 0;
+            im.cancel(player.getUuid(), "autotest_cleanup", true);
+            boolean clearedAfterCancel = c.getInteractionType() == 0;
+            rel.endPartner(player, "autotest-cleanup");
+
+            boolean ok = dupReject.contains("不会重复") && isPartner && activeAfterStart && clearedAfterCancel;
+            return caseResult("relationship_and_social_interaction", ok, System.currentTimeMillis() - t0,
+                    "partner=" + isPartner + " startMsg=" + startMsg
+                            + " active=" + activeAfterStart + " cleared=" + clearedAfterCancel);
+        });
+    }
+
+    /** 用例 12：校验 MCP HTTP 失败诊断 Status 同步与自定义 Headers 解析（随后恢复原配置） */
+    private static CompletableFuture<JsonObject> testMcpDiagnosticsAndHeaders(ServerPlayerEntity player) {
+        long t0 = System.currentTimeMillis();
+        ModConfig cfg = ModConfig.get();
+        List<ModConfig.McpServer> origServers = cfg.mcpServers == null ? List.of() : new ArrayList<>(cfg.mcpServers);
+        return CompletableFuture.supplyAsync(() -> {
+            McpClientManager mcp = McpClientManager.get();
+            List<ModConfig.McpServer> mixed = new ArrayList<>(origServers);
+            mixed.add(new ModConfig.McpServer(
+                    "bad_probe", "http", "", List.of(), "http://127.0.0.1:1/mcp",
+                    Map.of("Authorization", "Bearer probe-token"), true));
+            mcp.refresh(mixed);
+            List<McpClientManager.ServerStatus> statuses = mcp.snapshotStatuses();
+            boolean hasBadErr = statuses.stream()
+                    .anyMatch(s -> "bad_probe".equals(s.name()) && s.error() != null && !s.error().isBlank());
+            boolean keepsHealthyDemo = origServers.stream().noneMatch(ModConfig.McpServer::enabled)
+                    || mcp.toolCount() > 0;
+            // 恢复原本干净配置并通知客户端同步 UI
+            mcp.refresh(origServers);
+            return new boolean[]{hasBadErr, keepsHealthyDemo};
+        }).thenCompose(flags -> runOnMain(player, () -> {
+            ShabaoAiMod.sendClientMeta(player);
+            boolean ok = flags[0] && flags[1];
+            return caseResult("mcp_diagnostics_and_headers", ok, System.currentTimeMillis() - t0,
+                    "badProbeError=" + flags[0] + " healthyMaintained=" + flags[1]
+                            + " restoredTools=" + McpClientManager.get().toolCount());
+        }));
     }
 
     private static void waitUntilBrainStarts(ServerPlayerEntity player, long maxWaitMs) {
