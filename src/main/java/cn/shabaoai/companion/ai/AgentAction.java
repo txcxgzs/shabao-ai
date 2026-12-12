@@ -531,8 +531,8 @@ public final class AgentAction {
                 if (x == Integer.MIN_VALUE || y == Integer.MIN_VALUE || z == Integer.MIN_VALUE) {
                     yield error("tp_self 缺少 x/y/z 坐标");
                 }
-                // tp_self 传送【沙包自己】到坐标（AI 过去查看/验收），不打断玩家
-                yield paramCommand("tp @e[type=shabao_ai:companion,limit=1] " + x + " " + y + " " + z, false);
+                // tp_self 传送【当前玩家自己的沙包】到坐标（执行期绑定主人沙包 UUID，避免多人误传他人沙包）
+                yield paramCommand("tp " + CommandDispatcher.SELF_COMPANION_TARGET + " " + x + " " + y + " " + z, false);
             }
             default -> error("未知参数化工具: " + tool);
         };

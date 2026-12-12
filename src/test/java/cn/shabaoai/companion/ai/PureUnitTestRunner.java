@@ -17,6 +17,8 @@ public final class PureUnitTestRunner {
         ShapeExpanderTest.runAll();
         BuildGeometryCheckerTest.runAll();
         McpClientManagerHeaderTest.runAll();
+        CommandDispatcherTest.runAll();
+        ContextCompressionTest.runAll();
         System.out.println("[unitTest] PASS=" + passed + " FAIL=0");
     }
 

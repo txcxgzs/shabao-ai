@@ -21,12 +21,41 @@ import cn.shabaoai.companion.ai.mcp.McpClientManager;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
+import java.util.Set;
+
 /**
  * 构建供 OpenAI function calling 使用的工具 schema 定义与动态 MCP 工具合并。
  */
 final class AgentToolSchemas {
 
+    private static final Set<String> BACKGROUND_ALLOWED_TOOLS = Set.of(
+            "scan", "query", "recall", "locate_structure",
+            "set_goal", "cancel_goal", "complete_goal", "pause_goal", "resume_wait",
+            "start_skill", "stop_skill", "wait", "wait_until", "speak",
+            "set_cognition", "schedule_think", "finish"
+    );
+
     private AgentToolSchemas() {}
+
+    /** 后台大脑（thinkOnce）精简工具集：只保留后台合法的观察、运行时控制与 MCP 工具，过滤全部写世界工具。 */
+    static JsonArray buildBackgroundToolDefinitions() {
+        JsonArray all = buildToolDefinitions();
+        JsonArray out = new JsonArray();
+        for (int i = 0; i < all.size(); i++) {
+            JsonObject toolObj = all.get(i).getAsJsonObject();
+            String name = toolName(toolObj);
+            if (BACKGROUND_ALLOWED_TOOLS.contains(name) || McpClientManager.get().hasTool(name)) {
+                out.add(toolObj);
+            }
+        }
+        return out;
+    }
+
+    private static String toolName(JsonObject toolObj) {
+        if (toolObj == null || !toolObj.has("function")) return "";
+        JsonObject fn = toolObj.getAsJsonObject("function");
+        return fn != null && fn.has("name") ? fn.get("name").getAsString() : "";
+    }
 
     static JsonArray buildToolDefinitions() {
         JsonArray tools = new JsonArray();

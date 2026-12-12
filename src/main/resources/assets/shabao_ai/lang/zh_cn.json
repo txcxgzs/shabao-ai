@@ -39,6 +39,10 @@
   "tooltip.shabao_ai.llmModel": "例如 gpt-4o-mini、deepseek-chat 等。",
   "field.shabao_ai.llmKey": "API Key",
   "tooltip.shabao_ai.llmKey": "留空则保持已保存的密钥；输入新值会覆盖。",
+  "field.shabao_ai.contextWindowPreset": "模型上下文预设",
+  "tooltip.shabao_ai.contextWindowPreset": "快速选择常用模型窗口（32K / 64K / 100K / 128K / 200K / 256K / 512K / 1M）；选「自定义」时才读取下方精确 Tokens 数值。对话达约 60% 自动压缩历史。",
+  "field.shabao_ai.contextWindowTokens": "自定义上下文大小 (Tokens)",
+  "tooltip.shabao_ai.contextWindowTokens": "仅当上方选「自定义」时生效（如 131072）；选 256K / 1M 等预设时会直接以预设为准。",
 
   "desc.shabao_ai.speechAddress": "默认使用 MiMo（https://api.xiaomimimo.com/v1，模型 mimo-v2.5-asr / mimo-v2.5-tts）；也可填任意兼容 chat/completions 的语音端点——ASR 返回 choices[0].message.content，TTS 返回 choices[0].message.audio.data 的 base64 WAV。",
   "section.shabao_ai.asr": "—— 语音识别 (ASR) ——",

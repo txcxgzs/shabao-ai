@@ -17,6 +17,8 @@
 
 package cn.shabaoai.companion.ai;
 
+import cn.shabaoai.companion.entity.CompanionEntity;
+import cn.shabaoai.companion.entity.CompanionManager;
 import net.minecraft.entity.Entity;
 import net.minecraft.registry.Registries;
 import net.minecraft.server.command.CommandOutput;
@@ -24,6 +26,7 @@ import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.text.Text;
 import net.minecraft.util.math.Box;
 
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -33,6 +36,10 @@ import java.util.regex.Pattern;
  * AI 受控 Minecraft 指令执行器：白名单过滤、execute 解包、kill 正向选择器及幂等护栏。
  */
 final class CommandDispatcher {
+
+    static final String SELF_COMPANION_TARGET = "__shabao_self__";
+    private static final Pattern SELF_COMPANION_PATTERN = Pattern.compile(
+            "__shabao_self__|@e\\s*\\[\\s*(?:type\\s*=\\s*shabao_ai:companion(?:\\s*,\\s*(?:limit\\s*=\\s*1|sort\\s*=\\s*nearest))*|limit\\s*=\\s*1\\s*,\\s*type\\s*=\\s*shabao_ai:companion)\\s*]");
 
     private CommandDispatcher() {}
 
@@ -153,6 +160,15 @@ final class CommandDispatcher {
 
         if (player.getServer() == null) return "服务器不可用";
 
+        if (requiresSelfCompanionTarget(effective)) {
+            CompanionEntity companion = CompanionManager.get(player.getUuid());
+            if (companion == null || !companion.isAlive()) {
+                AgentLogger.logInfo("AI 传送沙包失败（当前玩家无活跃沙包）: " + cmd);
+                return "未能传送沙包：当前玩家没有活跃的沙包实体（若已收起，请先用 /ai call 召唤）。";
+            }
+            effective = bindSelfCompanionTarget(effective, companion.getUuidAsString());
+        }
+
         StringBuilder feedback = new StringBuilder();
         var source = player.getCommandSource().withLevel(2).withOutput(new CommandOutput() {
             @Override
@@ -195,5 +211,16 @@ final class CommandDispatcher {
             return "指令执行失败: " + cmd + " 错误: " + errMsg
                     + "。注意 1.13+ 已移除 r=/rm=，半径用 distance=..N。type 用英文 ID。";
         }
+    }
+
+    static boolean requiresSelfCompanionTarget(String effectiveCmd) {
+        if (effectiveCmd == null) return false;
+        String lower = effectiveCmd.toLowerCase(Locale.ROOT).trim();
+        return lower.startsWith("tp ") && SELF_COMPANION_PATTERN.matcher(lower).find();
+    }
+
+    static String bindSelfCompanionTarget(String cmd, String companionUuid) {
+        if (cmd == null || companionUuid == null || companionUuid.isBlank()) return cmd;
+        return SELF_COMPANION_PATTERN.matcher(cmd).replaceAll(Matcher.quoteReplacement(companionUuid));
     }
 }

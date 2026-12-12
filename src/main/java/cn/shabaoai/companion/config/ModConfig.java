@@ -38,6 +38,9 @@ public final class ModConfig {
      * v3：useToolCalling 原生 tool calling；v2：修复 thinkingMode=true 导致 DeepSeek-V4-Flash 不输出 content。
      */
     private static final int CURRENT_CONFIG_VERSION = 9;
+    public static final int DEFAULT_CONTEXT_WINDOW_TOKENS = 100_000;
+    public static final int MIN_CONTEXT_WINDOW_TOKENS = 4_000;
+    public static final int MAX_CONTEXT_WINDOW_TOKENS = 2_000_000;
     public static final String DEFAULT_COMPANION_NAME = "沙包";
     public static final String CORE_IDENTITY = "shabao";
     public static final String CREATOR_IDENTITY = "txcxgzs(ban)";
@@ -72,6 +75,8 @@ public final class ModConfig {
     public boolean streamOutput = true;
     /** 是否把“思考中/生成中”过程行继续刷进左下角原版聊天框；默认 false 保持公屏干净。 */
     public boolean chatProgressInChatBox = false;
+    /** 模型最大上下文长度（tokens）；对话达到约 60% 时自动触发历史摘要压缩。 */
+    public int contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS;
     /** 外部 MCP (Model Context Protocol) 服务列表，支持 stdio 与 Streamable HTTP。 */
     public java.util.List<McpServer> mcpServers = new java.util.ArrayList<>();
     /** 原生 tool calling 开关：开启后用 tools 数组代替散文 JSON 解析（需要端点支持）。不支持时自动降级到 JSON 解析。 */
@@ -174,6 +179,7 @@ public final class ModConfig {
         }
         if (agentMaxSteps <= 0) agentMaxSteps = 200;
         if (agentScanRadius <= 0) agentScanRadius = 32;
+        contextWindowTokens = clampContextWindowTokens(contextWindowTokens);
 
         // 版本号自动修复：旧配置（configVersion < 2）强制重置 thinkingMode
         if (configVersion < 2) {
@@ -231,6 +237,16 @@ public final class ModConfig {
         } catch (IllegalArgumentException ignored) {
             return DEFAULT_COMPANION_NAME;
         }
+    }
+
+    /** 规范化用户配置的模型上下文长度（低于最小值按默认 100000 兜底，避免旧配置 0 误触发）。 */
+    public static int clampContextWindowTokens(int tokens) {
+        return cn.shabaoai.companion.ai.ContextCompressionHelper.clampContextWindowTokens(tokens);
+    }
+
+    /** 自动触发历史压缩的 token 阈值（窗口的 60%，最低 2400）。 */
+    public int compressionTriggerTokens() {
+        return cn.shabaoai.companion.ai.ContextCompressionHelper.compressionTriggerTokens(contextWindowTokens);
     }
 
     public record Provider(String baseUrl, String apiKey, String model) {}

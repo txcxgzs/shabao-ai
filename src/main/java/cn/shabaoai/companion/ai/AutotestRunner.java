@@ -371,6 +371,10 @@ public final class AutotestRunner {
             String execSummonRes = CommandDispatcher.execute(player, "execute summon creeper run list", execCmds);
             String chainRes = CommandDispatcher.execute(player, "time set day && weather clear", execCmds);
             String validTimeRes = CommandDispatcher.execute(player, "time set day", execCmds);
+            BlockPos pPos = player.getBlockPos();
+            AgentAction tpSelfAction = AgentAction.parse("{\"action\":\"tp_self\",\"args\":{\"x\":"
+                    + pPos.getX() + ",\"y\":" + pPos.getY() + ",\"z\":" + pPos.getZ() + "}}");
+            String tpSelfRes = CommandDispatcher.execute(player, tpSelfAction.queryBlockId, execCmds);
 
             boolean ok = playerCallOk && playerStopOk
                     && debugDeniedForNonOp && reloadDeniedForNonOp
@@ -379,7 +383,10 @@ public final class AutotestRunner {
                     && killAllRes.contains("安全限制")
                     && execSummonRes.contains("安全限制")
                     && chainRes.contains("安全限制")
-                    && validTimeRes.contains("已执行");
+                    && validTimeRes.contains("已执行")
+                    && tpSelfAction.type == AgentAction.Type.COMMAND
+                    && tpSelfAction.queryBlockId.contains(CommandDispatcher.SELF_COMPANION_TARGET)
+                    && tpSelfRes.contains("已执行");
             return caseResult("command_tree_permissions_and_dispatch", ok, System.currentTimeMillis() - t0,
                     "call=" + playerCallOk + " nonOpDebugDenied=" + debugDeniedForNonOp
                             + " legacyRemoved=" + (legacyAskRemoved && legacyBuildRemoved)

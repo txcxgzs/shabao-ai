@@ -313,6 +313,15 @@ public final class BrainScheduler {
         return slot != null && (slot.fgRunning.get() || slot.bgRunning.get());
     }
 
+    /** 该玩家当前是否正有前台会话运行或排队（用于 STEER 预启动期兜底入队） */
+    public boolean isForegroundBusy(UUID player) {
+        Slot slot = slots.get(player);
+        if (slot == null) return false;
+        synchronized (slot) {
+            return slot.fgRunning.get() || !slot.fgQueue.isEmpty();
+        }
+    }
+
     /**
      * 【stop 急停】清空该玩家未执行的前台/后台任务队列。
      *

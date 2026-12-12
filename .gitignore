@@ -33,3 +33,6 @@ Thumbs.db
 config/shabao-ai.json
 shabao-ai-memory/
 keys/
+
+# Independent SuperAgent worktree directory
+/superagent/

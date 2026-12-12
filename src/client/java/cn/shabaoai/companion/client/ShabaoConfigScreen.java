@@ -72,6 +72,8 @@ public final class ShabaoConfigScreen {
         Holder holder = new Holder();
         holder.llmBase = original.llm.baseUrl();
         holder.llmModel = original.llm.model();
+        holder.contextWindowTokens = ModConfig.clampContextWindowTokens(original.contextWindowTokens);
+        holder.contextPreset = ContextWindowPreset.fromTokens(holder.contextWindowTokens);
         holder.llmKey = "";
         holder.asrKey = "";
         holder.ttsKey = "";
@@ -187,6 +189,25 @@ public final class ShabaoConfigScreen {
                 .setDefaultValue("")
                 .setTooltip(text("tooltip.shabao_ai.llmKey", "留空则保持已保存的密钥；输入新值会覆盖。"))
                 .setSaveConsumer(v -> h.llmKey = v)
+                .build());
+
+        cat.addEntry(eb.startEnumSelector(text("field.shabao_ai.contextWindowPreset", "模型上下文预设"),
+                        ContextWindowPreset.class, h.contextPreset)
+                .setDefaultValue(ContextWindowPreset.W_100K)
+                .setEnumNameProvider(v -> Text.literal(((ContextWindowPreset) v).label))
+                .setTooltip(text("tooltip.shabao_ai.contextWindowPreset",
+                        "快速选择常用模型窗口（32K / 64K / 100K / 128K / 200K / 256K / 512K / 1M）；"
+                                + "选「自定义」时才读取下方精确 Tokens 数值。对话达约 60% 自动压缩历史。"))
+                .setSaveConsumer(v -> h.contextPreset = v)
+                .build());
+
+        cat.addEntry(eb.startIntField(text("field.shabao_ai.contextWindowTokens", "自定义上下文大小 (Tokens)"), h.contextWindowTokens)
+                .setDefaultValue(ModConfig.DEFAULT_CONTEXT_WINDOW_TOKENS)
+                .setMin(ModConfig.MIN_CONTEXT_WINDOW_TOKENS)
+                .setMax(ModConfig.MAX_CONTEXT_WINDOW_TOKENS)
+                .setTooltip(text("tooltip.shabao_ai.contextWindowTokens",
+                        "仅当上方选「自定义」时生效（如 131072）；选 256K / 1M 等预设时会直接以预设为准。"))
+                .setSaveConsumer(v -> h.contextWindowTokens = v)
                 .build());
 
         // 【思考档位】以提示词纪律生效：low 最多一句，medium 最多两句，max 要求完整推演，
@@ -403,6 +424,9 @@ public final class ShabaoConfigScreen {
                     required(h.llmBase, "LLM Base URL"),
                     keyOrExisting(h.llmKey, original.llm.apiKey()),
                     required(h.llmModel, "模型名称"));
+            config.contextWindowTokens = h.contextPreset.tokens > 0
+                    ? h.contextPreset.tokens
+                    : ModConfig.clampContextWindowTokens(h.contextWindowTokens);
             config.asr = new ModConfig.Speech(
                     required(h.asrBase, "ASR Base URL"),
                     keyOrExisting(h.asrKey, original.asr.apiKey()),
@@ -528,6 +552,8 @@ public final class ShabaoConfigScreen {
         String llmBase;
         String llmModel;
         String llmKey;
+        ContextWindowPreset contextPreset = ContextWindowPreset.W_100K;
+        int contextWindowTokens;
         String asrBase;
         String asrModel;
         String asrKey;
@@ -641,6 +667,34 @@ public final class ShabaoConfigScreen {
                 case "max" -> MAX;
                 default -> HIGH;
             };
+        }
+    }
+
+    private enum ContextWindowPreset {
+        W_32K("32K (32,000)", 32_000),
+        W_64K("64K (64,000)", 64_000),
+        W_100K("100K (100,000 · 默认)", 100_000),
+        W_128K("128K (128,000)", 128_000),
+        W_200K("200K (200,000)", 200_000),
+        W_256K("256K (256,000)", 256_000),
+        W_512K("512K (512,000)", 512_000),
+        W_1M("1M (1,000,000)", 1_000_000),
+        CUSTOM("自定义（使用下方数值）", -1);
+
+        final String label;
+        final int tokens;
+
+        ContextWindowPreset(String label, int tokens) {
+            this.label = label;
+            this.tokens = tokens;
+        }
+
+        static ContextWindowPreset fromTokens(int tokens) {
+            int clamped = ModConfig.clampContextWindowTokens(tokens);
+            for (ContextWindowPreset preset : values()) {
+                if (preset.tokens == clamped) return preset;
+            }
+            return CUSTOM;
         }
     }
 }

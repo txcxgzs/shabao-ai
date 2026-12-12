@@ -535,6 +535,11 @@ public final class AgentRuntime {
         return brain.isBusy(player);
     }
 
+    /** 该玩家当前是否有前台回复任务正在启动/运行中 */
+    public boolean isForegroundBusy(UUID player) {
+        return brain.isForegroundBusy(player);
+    }
+
     /** 事件类型 → Brain 优先级（越大越先执行；玩家消息 100 到达时丢弃队列中未执行的更低优先级任务） */
     private static int priorityOf(EventBus.Type type) {
         return switch (type) {
